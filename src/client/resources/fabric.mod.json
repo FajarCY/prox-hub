@@ -1,0 +1,26 @@
+{
+  "schemaVersion": 1,
+  "id": "prox-hub",
+  "version": "${version}",
+  "name": "PROX Dungeon & Economy Hub",
+  "description": "Client-side 4 Kings Boss Timer HUD, Manual Virmora Calculator, and PROX x Etharia Guild Regulation Sync.",
+  "authors": ["PROX"],
+  "environment": "client",
+  "entrypoints": {
+    "client": [
+      "com.prox.hub.ProxHubClient"
+    ]
+  },
+  "mixins": [
+    {
+      "config": "prox-hub.client.mixins.json",
+      "environment": "client"
+    }
+  ],
+  "depends": {
+    "fabricloader": ">=0.16.0",
+    "minecraft": ">=1.21.8 <=1.21.11",
+    "java": ">=21",
+    "fabric-api": "*"
+  }
+}
