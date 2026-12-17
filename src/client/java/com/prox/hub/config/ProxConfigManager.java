@@ -40,6 +40,9 @@ public final class ProxConfigManager {
                     if (loaded.hudScale < 0.6f || loaded.hudScale > 2.0f) {
                         loaded.hudScale = 1.0f;
                     }
+                    if (loaded.guiScale < 0.6f || loaded.guiScale > 1.6f) {
+                        loaded.guiScale = 1.0f;
+                    }
                     current = loaded;
                     save();
                 }
@@ -76,10 +79,13 @@ public final class ProxConfigManager {
         public int hudY = 8;
         public float hudScale = 1.0f;
 
+        // Tampilan & Skala GUI PROX HUB
         public int panelX = -1;
         public int panelY = -1;
+        public float guiScale = 1.0f;
         public boolean transparentUi = false;
         public boolean transparentHud = false;
+        public boolean hideSensitiveFields = true;
         public String discordWebhookUrl = DEFAULT_WEBHOOK_URL;
     }
 }

@@ -25,6 +25,7 @@ public class ProxHubClient implements ClientModInitializer {
     private static final int POLL_INTERVAL_TICKS = 200; // 10 seconds
 
     private KeyBinding openHubKey;
+    private KeyBinding toggleHudKey;
     private int tickCounter = 0;
 
     @Override
@@ -36,6 +37,12 @@ public class ProxHubClient implements ClientModInitializer {
             "key.prox-hub.open",
             InputUtil.Type.KEYSYM,
             GLFW.GLFW_KEY_P,
+            proxCategory
+        ));
+        toggleHudKey = KeyBindingHelper.registerKeyBinding(new KeyBinding(
+            "key.prox-hub.toggle_hud",
+            InputUtil.Type.KEYSYM,
+            GLFW.GLFW_KEY_O,
             proxCategory
         ));
 
@@ -54,6 +61,20 @@ public class ProxHubClient implements ClientModInitializer {
             while (openHubKey.wasPressed()) {
                 if (client.currentScreen == null) {
                     client.setScreen(new ProxEconomyScreen());
+                }
+            }
+
+            while (toggleHudKey.wasPressed()) {
+                if (client.currentScreen == null) {
+                    ProxConfigManager.ProxConfig cfg = ProxConfigManager.get();
+                    cfg.showHud = !cfg.showHud;
+                    ProxConfigManager.save();
+                    if (client.player != null) {
+                        client.player.sendMessage(
+                            Text.literal("§7[PROX] Boss Timer HUD: " + (cfg.showHud ? "§aON" : "§cOFF")),
+                            true
+                        );
+                    }
                 }
             }
 
