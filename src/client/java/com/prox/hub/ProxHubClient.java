@@ -3,6 +3,7 @@ package com.prox.hub;
 import com.mojang.brigadier.arguments.StringArgumentType;
 import com.prox.hub.config.ProxConfigManager;
 import com.prox.hub.gui.ProxEconomyScreen;
+import com.prox.hub.gui.ProxLockScreen;
 import com.prox.hub.hud.BossTimerHud;
 import com.prox.hub.model.ProxDataState;
 import com.prox.hub.sync.ProxFirebaseClient;
@@ -23,6 +24,8 @@ import java.util.Locale;
 
 public class ProxHubClient implements ClientModInitializer {
     private static final int POLL_INTERVAL_TICKS = 200; // 10 seconds
+    private static final KeyBinding.Category KEY_CATEGORY =
+        KeyBinding.Category.create(Identifier.of("prox-hub", "general"));
 
     private KeyBinding openHubKey;
     private KeyBinding toggleHudKey;
@@ -32,18 +35,17 @@ public class ProxHubClient implements ClientModInitializer {
     public void onInitializeClient() {
         ProxConfigManager.load();
 
-        KeyBinding.Category proxCategory = KeyBinding.Category.create(Identifier.of("prox-hub", "general"));
         openHubKey = KeyBindingHelper.registerKeyBinding(new KeyBinding(
             "key.prox-hub.open",
             InputUtil.Type.KEYSYM,
             GLFW.GLFW_KEY_P,
-            proxCategory
+            KEY_CATEGORY
         ));
         toggleHudKey = KeyBindingHelper.registerKeyBinding(new KeyBinding(
             "key.prox-hub.toggle_hud",
             InputUtil.Type.KEYSYM,
             GLFW.GLFW_KEY_O,
-            proxCategory
+            KEY_CATEGORY
         ));
 
         BossTimerHud.register();
@@ -60,7 +62,11 @@ public class ProxHubClient implements ClientModInitializer {
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
             while (openHubKey.wasPressed()) {
                 if (client.currentScreen == null) {
-                    client.setScreen(new ProxEconomyScreen());
+                    if (ProxConfigManager.get().autoConnectFirebase && !ProxConfigManager.isPinSessionValid()) {
+                        client.setScreen(new ProxLockScreen());
+                    } else {
+                        client.setScreen(new ProxEconomyScreen());
+                    }
                 }
             }
 
@@ -105,6 +111,12 @@ public class ProxHubClient implements ClientModInitializer {
                         ctx.getSource().sendFeedback(Text.literal("[PROX] Syncing room " + ProxConfigManager.get().roomCode + "..."));
                         ProxFirebaseClient.pullRoomAsync();
                         ProxFirebaseClient.pullEconomyAsync();
+                        return 1;
+                    }))
+                .then(ClientCommandManager.literal("lock")
+                    .executes(ctx -> {
+                        ProxConfigManager.clearPinSession();
+                        ctx.getSource().sendFeedback(Text.literal("[PROX] Sesi PIN dikunci. Tekan P untuk login ulang."));
                         return 1;
                     }))
                 .then(ClientCommandManager.literal("reset")

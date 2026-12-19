@@ -30,7 +30,7 @@ public final class ProxDataState {
     private final List<ReceiptRow> receiptRows = new ArrayList<>();
     private final List<BomOrder> bomOrders = new ArrayList<>();
 
-    private volatile String syncStatus = "OFFLINE (AMAN)";
+    private volatile String syncStatus = "BELUM LOGIN";
     private volatile long lastSyncAt = 0L;
     private volatile long economyUpdatedAt = 0L;
     private volatile String ethariaDateLabel = "";
@@ -39,7 +39,7 @@ public final class ProxDataState {
     private volatile boolean accountVerified = false;
     private volatile String verifiedMemberName = "";
     private volatile String accountRole = "GUEST";
-    private volatile String accountStatusMsg = "Belum login (Mode Lokal)";
+    private volatile String accountStatusMsg = "Masukkan PIN Discord lalu klik Simpan & Login PIN";
 
     private ProxDataState() {
         for (BossDefinition boss : BOSSES) {
@@ -62,7 +62,15 @@ public final class ProxDataState {
         return verifiedMemberName;
     }
 
+    public String getVerifiedAccountName() {
+        return verifiedMemberName;
+    }
+
     public String getAccountRole() {
+        return accountRole;
+    }
+
+    public String getVerifiedRole() {
         return accountRole;
     }
 
@@ -191,7 +199,6 @@ public final class ProxDataState {
         return setCustomBossTimer(key, 60, 0, actor);
     }
 
-    /** Mengatur timer boss secara manual (menit & detik). */
     public synchronized BossTimer setCustomBossTimer(String key, int minutes, int seconds, String actor) {
         BossTimer timer = bossTimers.get(key);
         if (timer == null) {
@@ -529,6 +536,10 @@ public final class ProxDataState {
             this.buyPrice = buyPrice;
             this.sellPrice = sellPrice;
             this.tier = tier;
+        }
+
+        public MarketItem(String name, String tier, double buyPrice, double sellPrice) {
+            this(name, buyPrice, sellPrice, tier);
         }
 
         public String name() { return name; }

@@ -1,5 +1,7 @@
 package com.prox.hub.gui;
 
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
 import com.prox.hub.config.ProxConfigManager;
 import com.prox.hub.hud.BossTimerHud;
 import com.prox.hub.model.ProxDataState;
@@ -8,7 +10,9 @@ import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.gui.Click;
 import net.minecraft.client.gui.DrawContext;
 import net.minecraft.client.gui.screen.Screen;
+import net.minecraft.client.gui.screen.narration.NarrationMessageBuilder;
 import net.minecraft.client.gui.widget.ButtonWidget;
+import net.minecraft.client.gui.widget.ClickableWidget;
 import net.minecraft.client.gui.widget.TextFieldWidget;
 import net.minecraft.client.util.InputUtil;
 import net.minecraft.text.Text;
@@ -16,13 +20,21 @@ import org.lwjgl.glfw.GLFW;
 
 import java.text.DecimalFormat;
 import java.text.DecimalFormatSymbols;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 
 public class ProxEconomyScreen extends Screen {
-    private static final int BORDER_SUBTLE = 0xFF262B38;
+    // Palet disamakan ke nuansa netral-gelap referensi 1.21.8 (gambar 2)
+    private static final int BORDER_SUBTLE = 0xFF2D313A;
     private static final int ACCENT_CRIMSON = 0xFFDC2626;
+    private static final int BTN_BG_NORMAL = 0xFF101216;
+    private static final int BTN_BG_HOVER = 0xFF191D24;
+    private static final int BTN_BG_DISABLED = 0xFF0C0E12;
+    private static final int BTN_HI_EDGE = 0xFF3A404D;
+    private static final int BTN_LO_EDGE = 0xFF181B22;
     private static final int TEXT_WHITE = 0xFFFFFFFF;
+    private static final int TEXT_BTN = 0xFFF1F3F5;
     private static final int TEXT_MUTED = 0xFF9CA3AF;
     private static final int TEXT_GREEN = 0xFF22C55E;
     private static final int TEXT_AMBER = 0xFFF59E0B;
@@ -39,16 +51,26 @@ public class ProxEconomyScreen extends Screen {
     private int dragOffsetX = 0;
     private int dragOffsetY = 0;
 
-    // Tab 0 (Custom Boss Timer)
+    // Tab 0 (Custom Boss Timer + Konfirmasi Ganda)
     private int selectedBossIndex = 0;
+    private TextFieldWidget customBossMinField;
+    private TextFieldWidget customBossSecField;
+    private String customBossMinVal = "60";
+    private String customBossSecVal = "00";
     private String bossFeedback = "";
+    private String confirmResetBossKey = null;
+    private long confirmResetExpireAt = 0L;
+    private boolean confirmClearBoss = false;
+    private long confirmClearExpireAt = 0L;
 
-    // Tab 1 (Kalkulator)
-    private int calcMode = 0;
+    // Tab 1 (Kalkulator + Search + Regulasi Pribadi)
+    private int calcMode = 0; // 0=Etharia, 1=PROX Jual, 2=PROX Beli, 3=BOM, 4=Math, 5=Split Loot, 6=Pribadi
     private int selectedItemIndex = 0;
     private int calcScrollOffset = 0;
     private int receiptScrollOffset = 0;
     private boolean tradeIsSell = true;
+    private TextFieldWidget calcSearchField;
+    private String calcSearchQuery = "";
     private TextFieldWidget customPriceField;
     private TextFieldWidget stackField;
     private TextFieldWidget eachField;
@@ -58,6 +80,8 @@ public class ProxEconomyScreen extends Screen {
     private String eachValue = "0";
     private String batchValue = "1";
     private String calcFeedback = "";
+    private final List<ProxDataState.MarketItem> personalCalcItems = new ArrayList<>();
+    private boolean personalCalcLoaded = false;
 
     // Math Calculator State
     private String mathCurrent = "0";
@@ -71,30 +95,42 @@ public class ProxEconomyScreen extends Screen {
     private int splitPartySize = 4;
     private int splitGuildTaxPercent = 10;
 
-    // Tab 2 (Bursa)
+    // Tab 2 (Bursa + Search & Filter Tier)
     private boolean showEthariaTable = true;
     private int tableScrollOffset = 0;
     private int tableSelectedIndex = 0;
+    private TextFieldWidget bursaSearchField;
+    private String bursaSearchQuery = "";
+    private String bursaTierFilter = "ALL"; // ALL, LOW, MEDIUM, HIGH
     private TextFieldWidget editBuyOrEthField;
     private TextFieldWidget editSellField;
     private String bursaFeedback = "";
 
     // Tab 3 (Cloud, Akun PIN & HUD)
-    private TextFieldWidget firebaseUrlField;
     private TextFieldWidget roomCodeField;
     private TextFieldWidget memberIgnField;
     private TextFieldWidget memberPinField;
-    private TextFieldWidget webhookUrlField;
     private String settingsFeedback = "";
-    private boolean revealSecretsTemporarily = false;
+    private boolean revealPinTemporarily = false;
+
+    private BlackButtonWidget hudToggleBtn;
+    private BlackButtonWidget menuModeBtn;
+    private BlackButtonWidget hudBgBtn;
+    private BlackButtonWidget bursaTierBtn;
+    private BlackButtonWidget itemTierBtn;
+    private BlackButtonWidget tradeModeBtn;
 
     public ProxEconomyScreen() {
-        super(Text.literal("PROX Dungeon Studio"));
+        super(Text.literal("PROX LimitCY"));
     }
 
     @Override
     public boolean shouldPause() {
         return false;
+    }
+
+    private BlackButtonWidget blackButton(String label, int x, int y, int w, int h, ButtonWidget.PressAction onPress) {
+        return new BlackButtonWidget(x, y, w, h, Text.literal(label), onPress);
     }
 
     private float guiScale() {
@@ -114,15 +150,15 @@ public class ProxEconomyScreen extends Screen {
     }
 
     private int bgWindow() {
-        return ProxConfigManager.get().transparentUi ? 0x880E1015 : 0xF50E1015;
+        return ProxConfigManager.get().transparentUi ? 0x88101216 : 0xF5101216;
     }
 
     private int bgCard() {
-        return ProxConfigManager.get().transparentUi ? 0x77151821 : 0xFF151821;
+        return ProxConfigManager.get().transparentUi ? 0x7716191F : 0xFF16191F;
     }
 
     private int bgCardAlt() {
-        return ProxConfigManager.get().transparentUi ? 0x881A1E29 : 0xFF1A1E29;
+        return ProxConfigManager.get().transparentUi ? 0x881C2028 : 0xFF1C2028;
     }
 
     private int panelLeft() {
@@ -150,7 +186,7 @@ public class ProxEconomyScreen extends Screen {
     private static String maskSecret(String raw, boolean show) {
         if (raw == null || raw.isEmpty()) return "";
         if (show) return raw;
-        int len = Math.min(raw.length(), 28);
+        int len = Math.min(raw.length(), 16);
         return "•".repeat(len);
     }
 
@@ -178,10 +214,14 @@ public class ProxEconomyScreen extends Screen {
         if (eachField != null) eachValue = eachField.getText();
         if (batchField != null) batchValue = batchField.getText();
         if (splitPoolField != null) splitPoolValue = splitPoolField.getText();
+        if (customBossMinField != null) customBossMinVal = customBossMinField.getText();
+        if (customBossSecField != null) customBossSecVal = customBossSecField.getText();
+        if (calcSearchField != null) calcSearchQuery = calcSearchField.getText();
+        if (bursaSearchField != null) bursaSearchQuery = bursaSearchField.getText();
     }
 
     private void syncPriceFieldFromSelected() {
-        if (calcMode >= 3) return;
+        if (calcMode >= 3 && calcMode != 6) return;
         List<ProxDataState.MarketItem> items = getCalcMarketItems();
         if (items.isEmpty()) return;
         int idx = Math.floorMod(selectedItemIndex, items.size());
@@ -191,13 +231,74 @@ public class ProxEconomyScreen extends Screen {
     }
 
     private List<ProxDataState.MarketItem> getCalcMarketItems() {
-        return (calcMode == 0)
-            ? ProxDataState.get().getEthariaExchangeItems()
-            : ProxDataState.get().getProxRegulationItems();
+        List<ProxDataState.MarketItem> base;
+        if (calcMode == 0) {
+            base = ProxDataState.get().getEthariaExchangeItems();
+        } else if (calcMode == 6) {
+            base = personalCalcItems;
+        } else {
+            base = ProxDataState.get().getProxRegulationItems();
+        }
+        String q = calcSearchQuery == null ? "" : calcSearchQuery.trim().toLowerCase(Locale.ROOT);
+        if (q.isEmpty()) return base;
+        List<ProxDataState.MarketItem> filtered = new ArrayList<>();
+        for (ProxDataState.MarketItem item : base) {
+            if (item.name().toLowerCase(Locale.ROOT).contains(q)
+                || item.tier().toLowerCase(Locale.ROOT).contains(q)) {
+                filtered.add(item);
+            }
+        }
+        return filtered;
+    }
+
+    private void loadPersonalCalcItems() {
+        String verified = ProxDataState.get().getVerifiedAccountName();
+        String ign = (verified != null && !verified.isBlank()) ? verified : getActorName();
+        calcFeedback = "Memuat regulasi pribadi...";
+        ProxFirebaseClient.fetchUserRegulationAsync(ign).thenAccept(obj -> {
+            MinecraftClient mc = MinecraftClient.getInstance();
+            if (mc == null) return;
+            mc.execute(() -> {
+                personalCalcItems.clear();
+                if (obj.has("items") && obj.get("items").isJsonArray()) {
+                    for (JsonElement el : obj.getAsJsonArray("items")) {
+                        if (!el.isJsonObject()) continue;
+                        JsonObject it = el.getAsJsonObject();
+                        String name = it.has("name") ? it.get("name").getAsString() : "";
+                        double buy = it.has("buyPrice") ? it.get("buyPrice").getAsDouble() : 0.0;
+                        double sell = it.has("sellPrice") ? it.get("sellPrice").getAsDouble() : 0.0;
+                        if (!name.isBlank()) {
+                            personalCalcItems.add(new ProxDataState.MarketItem(name, "PRIBADI", buy, sell));
+                        }
+                    }
+                }
+                personalCalcLoaded = true;
+                selectedItemIndex = 0;
+                calcScrollOffset = 0;
+                syncPriceFieldFromSelected();
+                calcFeedback = personalCalcItems.isEmpty()
+                    ? "Belum ada item di Regulasi Pribadi."
+                    : "Regulasi pribadi: " + personalCalcItems.size() + " item";
+            });
+        });
+    }
+
+    private List<ProxDataState.CraftingRecipe> getFilteredRecipes() {
+        List<ProxDataState.CraftingRecipe> base = ProxDataState.get().getCraftingRecipes();
+        String q = calcSearchQuery == null ? "" : calcSearchQuery.trim().toLowerCase(Locale.ROOT);
+        if (q.isEmpty()) return base;
+        List<ProxDataState.CraftingRecipe> filtered = new ArrayList<>();
+        for (ProxDataState.CraftingRecipe rec : base) {
+            if (rec.outputName().toLowerCase(Locale.ROOT).contains(q)) {
+                filtered.add(rec);
+            }
+        }
+        return filtered;
     }
 
     private double getCalcUnitPrice(ProxDataState.MarketItem item) {
         if (calcMode == 0 || calcMode == 1) return item.sellPrice;
+        if (calcMode == 6) return tradeIsSell ? item.sellPrice : item.buyPrice;
         return item.buyPrice;
     }
 
@@ -210,36 +311,36 @@ public class ProxEconomyScreen extends Screen {
         this.splitPoolField = null;
         this.editBuyOrEthField = null;
         this.editSellField = null;
-        this.firebaseUrlField = null;
         this.roomCodeField = null;
         this.memberIgnField = null;
         this.memberPinField = null;
-        this.webhookUrlField = null;
+        this.customBossMinField = null;
+        this.customBossSecField = null;
+        this.calcSearchField = null;
+        this.bursaSearchField = null;
+        this.hudToggleBtn = null;
+        this.menuModeBtn = null;
+        this.hudBgBtn = null;
+        this.bursaTierBtn = null;
+        this.itemTierBtn = null;
+        this.tradeModeBtn = null;
 
         int left = panelLeft();
         int top = panelTop();
         int navY = top + 11;
 
-        addDrawableChild(ButtonWidget.builder(Text.literal("Boss Timer"), btn -> switchTab(0))
-            .dimensions(left + 120, navY, 64, 18).build());
-        addDrawableChild(ButtonWidget.builder(Text.literal("Kalkulator"), btn -> switchTab(1))
-            .dimensions(left + 187, navY, 64, 18).build());
-        addDrawableChild(ButtonWidget.builder(Text.literal("Bursa"), btn -> switchTab(2))
-            .dimensions(left + 254, navY, 44, 18).build());
-        addDrawableChild(ButtonWidget.builder(Text.literal("Cloud & HUD"), btn -> switchTab(3))
-            .dimensions(left + 301, navY, 72, 18).build());
+        addDrawableChild(blackButton("Boss Timer", left + 110, navY, 62, 18, btn -> switchTab(0)));
+        addDrawableChild(blackButton("Kalkulator", left + 175, navY, 62, 18, btn -> switchTab(1)));
+        addDrawableChild(blackButton("Bursa", left + 240, navY, 42, 18, btn -> switchTab(2)));
+        addDrawableChild(blackButton("Cloud & HUD", left + 285, navY, 72, 18, btn -> switchTab(3)));
 
-        // Tombol Perkecil / Perbesar GUI
-        addDrawableChild(ButtonWidget.builder(Text.literal("-"), btn -> adjustGuiScale(-0.1f))
-            .dimensions(left + 377, navY, 18, 18).build());
-        addDrawableChild(ButtonWidget.builder(Text.literal("+"), btn -> adjustGuiScale(0.1f))
-            .dimensions(left + 397, navY, 18, 18).build());
+        addDrawableChild(blackButton("-", left + 361, navY, 16, 18, btn -> adjustGuiScale(-0.1f)));
+        addDrawableChild(blackButton("+", left + 379, navY, 16, 18, btn -> adjustGuiScale(0.1f)));
 
         String badge = ProxConfigManager.get().roomCode;
         if (badge == null || badge.isBlank()) badge = "OFFLINE";
-        if (badge.length() > 7) badge = badge.substring(0, 7);
-        addDrawableChild(ButtonWidget.builder(Text.literal(badge), btn -> switchTab(3))
-            .dimensions(left + 418, navY, 40, 18).build());
+        if (badge.length() > 8) badge = badge.substring(0, 8);
+        addDrawableChild(blackButton(badge, left + 397, navY, 59, 18, btn -> switchTab(3)));
 
         int contentY = top + 42;
         if (activeTab == 0) initBossTimerTab(left, contentY);
@@ -249,38 +350,128 @@ public class ProxEconomyScreen extends Screen {
     }
 
     private void initBossTimerTab(int left, int contentY) {
-        int actionY = contentY + 28;
-        addDrawableChild(ButtonWidget.builder(Text.literal("Atur Cloud & Room"), btn -> switchTab(3))
-            .dimensions(left + 14, actionY, 118, 18).build());
-        addDrawableChild(ButtonWidget.builder(Text.literal("Tes Audio Respawn"), btn -> BossTimerHud.playBellSound())
-            .dimensions(left + 138, actionY, 118, 18).build());
-        addDrawableChild(ButtonWidget.builder(Text.literal("Geser Posisi HUD"), btn ->
+        int actionY = contentY + 26;
+        addDrawableChild(blackButton("Atur Cloud & Room", left + 14, actionY, 114, 18, btn -> switchTab(3)));
+        addDrawableChild(blackButton("Tes Audio Respawn", left + 132, actionY, 114, 18, btn -> BossTimerHud.playBellSound()));
+        addDrawableChild(blackButton("Geser Posisi HUD", left + 250, actionY, 110, 18, btn ->
             MinecraftClient.getInstance().setScreen(new HudDragScreen(this))
-        ).dimensions(left + 262, actionY, 116, 18).build());
+        ));
+        addDrawableChild(blackButton("Refresh", left + 364, actionY, 90, 18, btn -> {
+            bossFeedback = "Menyinkronkan...";
+            ProxFirebaseClient.pullRoomAsync().thenAccept(ok ->
+                MinecraftClient.getInstance().execute(() ->
+                    bossFeedback = ok ? "Data terbaru dimuat!" : "Gagal sync (cek Cloud)."
+                )
+            );
+        }));
+
+        List<ProxDataState.BossDefinition> bosses = ProxDataState.BOSSES;
+        ProxDataState.BossDefinition selectedBoss = bosses.get(Math.floorMod(selectedBossIndex, bosses.size()));
+
+        int customY = contentY + 114;
+        addDrawableChild(blackButton("Target: " + selectedBoss.displayName(), left + 14, customY, 148, 18, btn -> {
+            selectedBossIndex = (selectedBossIndex + 1) % bosses.size();
+            rebuildWidgets();
+        }));
+
+        customBossMinField = new TextFieldWidget(this.textRenderer, left + 190, customY, 32, 18, Text.literal("Min"));
+        customBossMinField.setMaxLength(3);
+        customBossMinField.setTextPredicate(s -> s.isEmpty() || s.chars().allMatch(Character::isDigit));
+        customBossMinField.setText(customBossMinVal);
+        addDrawableChild(customBossMinField);
+
+        customBossSecField = new TextFieldWidget(this.textRenderer, left + 250, customY, 32, 18, Text.literal("Sec"));
+        customBossSecField.setMaxLength(2);
+        customBossSecField.setTextPredicate(s -> s.isEmpty() || s.chars().allMatch(Character::isDigit));
+        customBossSecField.setText(customBossSecVal);
+        addDrawableChild(customBossSecField);
+
+        addDrawableChild(blackButton("Set Timer", left + 290, customY, 78, 18, btn -> {
+            int mins = parseIntSafe(customBossMinField.getText(), 0);
+            int secs = Math.min(59, parseIntSafe(customBossSecField.getText(), 0));
+            ProxFirebaseClient.pushBossCustomTimerAsync(selectedBoss.key(), mins, secs, getActorName());
+            bossFeedback = selectedBoss.displayName() + " diatur " + mins + "m " + secs + "s oleh " + getActorName();
+        }));
+
+        boolean clearPending = confirmClearBoss && System.currentTimeMillis() < confirmClearExpireAt;
+        addDrawableChild(blackButton(clearPending ? "Yakin Clear?" : "Clear", left + 374, customY, 80, 18, btn -> {
+            long now = System.currentTimeMillis();
+            if (!confirmClearBoss || now >= confirmClearExpireAt) {
+                confirmClearBoss = true;
+                confirmClearExpireAt = now + 4000L;
+                bossFeedback = "Klik 'Yakin Clear?' lagi (4 dtk) untuk konfirmasi.";
+                rebuildWidgets();
+                return;
+            }
+            confirmClearBoss = false;
+            ProxDataState.get().clearBossTimer(selectedBoss.key());
+            bossFeedback = selectedBoss.displayName() + " di-clear oleh " + getActorName() + ".";
+            rebuildWidgets();
+        }));
+
+        int gridTop = contentY + 138;
+        int cardW = 216;
+        int cardH = 56;
+        for (int i = 0; i < bosses.size(); i++) {
+            ProxDataState.BossDefinition def = bosses.get(i);
+            final int idx = i;
+            int col = i % 2;
+            int row = i / 2;
+            int cx = left + 14 + col * (cardW + 8);
+            int cy = gridTop + row * (cardH + 6);
+
+            addDrawableChild(blackButton("Pilih", cx + cardW - 104, cy + 33, 42, 17, btn -> {
+                selectedBossIndex = idx;
+                rebuildWidgets();
+            }));
+
+            boolean resetPending = def.key().equals(confirmResetBossKey) && System.currentTimeMillis() < confirmResetExpireAt;
+            addDrawableChild(blackButton(resetPending ? "Yakin?" : "Reset 1h", cx + cardW - 58, cy + 33, 50, 17, btn -> {
+                long now = System.currentTimeMillis();
+                if (!def.key().equals(confirmResetBossKey) || now >= confirmResetExpireAt) {
+                    confirmResetBossKey = def.key();
+                    confirmResetExpireAt = now + 4000L;
+                    bossFeedback = "Klik 'Yakin?' lagi untuk reset " + def.displayName() + ".";
+                    rebuildWidgets();
+                    return;
+                }
+                confirmResetBossKey = null;
+                ProxFirebaseClient.pushBossResetAsync(def.key(), getActorName());
+                bossFeedback = def.displayName() + " reset 60:00 oleh " + getActorName();
+                rebuildWidgets();
+            }));
+        }
     }
 
     private void initCalculatorTab(int left, int contentY) {
-        addDrawableChild(ButtonWidget.builder(Text.literal("Etharia"), btn -> switchCalcMode(0))
-            .dimensions(left + 14, contentY, 64, 18).build());
-        addDrawableChild(ButtonWidget.builder(Text.literal("PROX Jual"), btn -> switchCalcMode(1))
-            .dimensions(left + 81, contentY, 68, 18).build());
-        addDrawableChild(ButtonWidget.builder(Text.literal("PROX Beli"), btn -> switchCalcMode(2))
-            .dimensions(left + 152, contentY, 68, 18).build());
-        addDrawableChild(ButtonWidget.builder(Text.literal("BOM"), btn -> switchCalcMode(3))
-            .dimensions(left + 223, contentY, 48, 18).build());
-        addDrawableChild(ButtonWidget.builder(Text.literal("Math"), btn -> switchCalcMode(4))
-            .dimensions(left + 274, contentY, 52, 18).build());
-        addDrawableChild(ButtonWidget.builder(Text.literal("Split Loot"), btn -> switchCalcMode(5))
-            .dimensions(left + 329, contentY, 72, 18).build());
+        addDrawableChild(blackButton("Etharia", left + 14, contentY, 54, 18, btn -> switchCalcMode(0)));
+        addDrawableChild(blackButton("PROX Jual", left + 70, contentY, 62, 18, btn -> switchCalcMode(1)));
+        addDrawableChild(blackButton("PROX Beli", left + 134, contentY, 62, 18, btn -> switchCalcMode(2)));
+        addDrawableChild(blackButton("BOM", left + 198, contentY, 42, 18, btn -> switchCalcMode(3)));
+        addDrawableChild(blackButton("Math", left + 242, contentY, 44, 18, btn -> switchCalcMode(4)));
+        addDrawableChild(blackButton("Split Loot", left + 288, contentY, 66, 18, btn -> switchCalcMode(5)));
+        addDrawableChild(blackButton("Pribadi", left + 356, contentY, 56, 18, btn -> switchCalcMode(6)));
 
-        if (calcMode <= 3) {
-            addDrawableChild(ButtonWidget.builder(Text.literal("▲"), btn -> {
+        if (calcMode <= 3 || calcMode == 6) {
+            calcSearchField = new TextFieldWidget(this.textRenderer, left + 14, contentY + 24, 160, 16, Text.literal("Cari item..."));
+            calcSearchField.setMaxLength(32);
+            calcSearchField.setPlaceholder(Text.literal("Cari item..."));
+            calcSearchField.setText(calcSearchQuery);
+            calcSearchField.setChangedListener(text -> {
+                calcSearchQuery = text;
+                calcScrollOffset = 0;
+                selectedItemIndex = 0;
+                syncPriceFieldFromSelected();
+            });
+            addDrawableChild(calcSearchField);
+
+            addDrawableChild(blackButton("▲", left + 178, contentY + 24, 22, 16, btn -> {
                 if (calcScrollOffset > 0) calcScrollOffset--;
-            }).dimensions(left + 178, contentY + 24, 22, 16).build());
-            addDrawableChild(ButtonWidget.builder(Text.literal("▼"), btn -> {
+            }));
+            addDrawableChild(blackButton("▼", left + 202, contentY + 24, 22, 16, btn -> {
                 int max = Math.max(0, getLeftListSize() - 10);
                 if (calcScrollOffset < max) calcScrollOffset++;
-            }).dimensions(left + 202, contentY + 24, 22, 16).build());
+            }));
         }
 
         int rightX = left + 236;
@@ -302,8 +493,7 @@ public class ProxEconomyScreen extends Screen {
             for (int r = 0; r < keys.length; r++) {
                 for (int c = 0; c < keys[r].length; c++) {
                     String k = keys[r][c];
-                    addDrawableChild(ButtonWidget.builder(Text.literal(k), btn -> handleMathKey(k))
-                        .dimensions(startX + c * (btnW + 4), startY + r * (btnH + 3), btnW, btnH).build());
+                    addDrawableChild(blackButton(k, startX + c * (btnW + 4), startY + r * (btnH + 3), btnW, btnH, btn -> handleMathKey(k)));
                 }
             }
         } else if (calcMode == 5) {
@@ -313,27 +503,27 @@ public class ProxEconomyScreen extends Screen {
             splitPoolField.setText(splitPoolValue);
             addDrawableChild(splitPoolField);
 
-            addDrawableChild(ButtonWidget.builder(Text.literal("Ambil Total Nota"), btn -> {
+            addDrawableChild(blackButton("Ambil Total Nota", rightX + 10, topY + 50, rightW - 20, 16, btn -> {
                 double net = Math.max(0.0, ProxDataState.get().getReceiptNetTotal());
                 splitPoolValue = formatPlainNumber(net);
                 splitPoolField.setText(splitPoolValue);
-            }).dimensions(rightX + 10, topY + 50, rightW - 20, 16).build());
+            }));
 
-            addDrawableChild(ButtonWidget.builder(Text.literal("-"), btn -> {
+            addDrawableChild(blackButton("-", rightX + 10, topY + 84, 22, 18, btn -> {
                 if (splitPartySize > 1) splitPartySize--;
-            }).dimensions(rightX + 10, topY + 84, 24, 18).build());
-            addDrawableChild(ButtonWidget.builder(Text.literal("+"), btn -> {
+            }));
+            addDrawableChild(blackButton("+", rightX + 86, topY + 84, 22, 18, btn -> {
                 if (splitPartySize < 15) splitPartySize++;
-            }).dimensions(rightX + 82, topY + 84, 24, 18).build());
+            }));
 
-            addDrawableChild(ButtonWidget.builder(Text.literal("Tax -5%"), btn ->
+            addDrawableChild(blackButton("Tax -5%", rightX + 114, topY + 84, 46, 18, btn ->
                 splitGuildTaxPercent = Math.max(0, splitGuildTaxPercent - 5)
-            ).dimensions(rightX + 114, topY + 84, 46, 18).build());
-            addDrawableChild(ButtonWidget.builder(Text.literal("Tax +5%"), btn ->
+            ));
+            addDrawableChild(blackButton("Tax +5%", rightX + 162, topY + 84, 46, 18, btn ->
                 splitGuildTaxPercent = Math.min(50, splitGuildTaxPercent + 5)
-            ).dimensions(rightX + 162, topY + 84, 46, 18).build());
+            ));
 
-            addDrawableChild(ButtonWidget.builder(Text.literal("Kirim Laporan Split ke Discord"), btn -> {
+            addDrawableChild(blackButton("Kirim Laporan Split ke Discord", rightX + 10, topY + 204, rightW - 20, 20, btn -> {
                 double totalPool = parseDoubleSafe(splitPoolField.getText(), 0.0);
                 if (totalPool <= 0.0) {
                     calcFeedback = "Total loot harus > 0!";
@@ -346,7 +536,7 @@ public class ProxEconomyScreen extends Screen {
                 ProxFirebaseClient.sendSplitLootToDiscordAsync(
                     getActorName(), totalPool, splitGuildTaxPercent, taxAmt, splitPartySize, perPerson
                 ).thenAccept(ok -> calcFeedback = ok ? "Laporan Split terkirim!" : "Gagal kirim Discord.");
-            }).dimensions(rightX + 10, topY + 204, rightW - 20, 20).build());
+            }));
         } else if (calcMode == 3) {
             batchField = new TextFieldWidget(this.textRenderer, rightX + 86, topY + 20, 66, 16, Text.literal("Batch"));
             batchField.setMaxLength(4);
@@ -354,26 +544,28 @@ public class ProxEconomyScreen extends Screen {
             batchField.setText(batchValue);
             addDrawableChild(batchField);
 
-            addDrawableChild(ButtonWidget.builder(Text.literal("+1"), btn -> {
+            addDrawableChild(blackButton("+1", rightX + 156, topY + 20, 26, 16, btn -> {
                 int cur = parseIntSafe(batchField.getText(), 1);
                 batchField.setText(String.valueOf(cur + 1));
-            }).dimensions(rightX + 156, topY + 20, 26, 16).build());
+            }));
 
-            addDrawableChild(ButtonWidget.builder(Text.literal("1x"), btn -> batchField.setText("1"))
-                .dimensions(rightX + 184, topY + 20, 26, 16).build());
+            addDrawableChild(blackButton("1x", rightX + 184, topY + 20, 26, 16, btn -> batchField.setText("1")));
 
-            addDrawableChild(ButtonWidget.builder(Text.literal("+ Simpan BOM"), btn -> saveCurrentBomToCloud())
-                .dimensions(rightX + 8, topY + 212, 128, 16).build());
-            addDrawableChild(ButtonWidget.builder(Text.literal("Reset BOM"), btn -> {
+            addDrawableChild(blackButton("+ Simpan BOM", rightX + 8, topY + 212, 128, 16, btn -> saveCurrentBomToCloud()));
+            addDrawableChild(blackButton("Reset BOM", rightX + 140, topY + 212, 70, 16, btn -> {
                 ProxDataState.get().clearBomOrders();
                 ProxFirebaseClient.economyChanged();
                 calcFeedback = "BOM direset.";
-            }).dimensions(rightX + 140, topY + 212, 70, 16).build());
+            }));
         } else {
-            addDrawableChild(ButtonWidget.builder(Text.literal(tradeIsSell ? "JUAL (+)" : "BELI (-)"), btn -> {
+            tradeModeBtn = blackButton(tradeIsSell ? "JUAL (+)" : "BELI (-)", rightX + 8, topY + 18, 64, 16, btn -> {
                 tradeIsSell = !tradeIsSell;
-                btn.setMessage(Text.literal(tradeIsSell ? "JUAL (+)" : "BELI (-)"));
-            }).dimensions(rightX + 8, topY + 18, 64, 16).build());
+                if (tradeModeBtn != null) {
+                    tradeModeBtn.setMessage(Text.literal(tradeIsSell ? "JUAL (+)" : "BELI (-)"));
+                }
+                if (calcMode == 6) syncPriceFieldFromSelected();
+            });
+            addDrawableChild(tradeModeBtn);
 
             customPriceField = new TextFieldWidget(this.textRenderer, rightX + 106, topY + 18, rightW - 114, 16, Text.literal("Harga"));
             customPriceField.setMaxLength(10);
@@ -393,22 +585,18 @@ public class ProxEconomyScreen extends Screen {
             eachField.setText(eachValue);
             addDrawableChild(eachField);
 
-            addDrawableChild(ButtonWidget.builder(Text.literal("+16"), btn -> addEachAmount(16))
-                .dimensions(rightX + 8, topY + 66, 46, 15).build());
-            addDrawableChild(ButtonWidget.builder(Text.literal("+32"), btn -> addEachAmount(32))
-                .dimensions(rightX + 58, topY + 66, 46, 15).build());
-            addDrawableChild(ButtonWidget.builder(Text.literal("+1s"), btn -> addStackAmount(1))
-                .dimensions(rightX + 108, topY + 66, 50, 15).build());
-            addDrawableChild(ButtonWidget.builder(Text.literal("Clr"), btn -> {
+            addDrawableChild(blackButton("+16", rightX + 8, topY + 66, 46, 15, btn -> addEachAmount(16)));
+            addDrawableChild(blackButton("+32", rightX + 58, topY + 66, 46, 15, btn -> addEachAmount(32)));
+            addDrawableChild(blackButton("+1s", rightX + 108, topY + 66, 50, 15, btn -> addStackAmount(1)));
+            addDrawableChild(blackButton("Clr", rightX + 162, topY + 66, 48, 15, btn -> {
                 stackValue = "0";
                 eachValue = "0";
                 if (stackField != null) stackField.setText("0");
                 if (eachField != null) eachField.setText("0");
-            }).dimensions(rightX + 162, topY + 66, 48, 15).build());
+            }));
 
-            addDrawableChild(ButtonWidget.builder(Text.literal("+ Nota"), btn -> addCurrentToLedger())
-                .dimensions(rightX + 8, topY + 84, 54, 16).build());
-            addDrawableChild(ButtonWidget.builder(Text.literal("Hapus"), btn -> {
+            addDrawableChild(blackButton("+ Nota", rightX + 8, topY + 84, 54, 16, btn -> addCurrentToLedger()));
+            addDrawableChild(blackButton("Hapus", rightX + 65, topY + 84, 44, 16, btn -> {
                 if (ProxDataState.get().removeLastReceiptRow()) {
                     clampReceiptScroll();
                     calcFeedback = "Item terakhir dihapus.";
@@ -416,32 +604,32 @@ public class ProxEconomyScreen extends Screen {
                 } else {
                     calcFeedback = "Nota masih kosong.";
                 }
-            }).dimensions(rightX + 65, topY + 84, 44, 16).build());
-            addDrawableChild(ButtonWidget.builder(Text.literal("Reset"), btn -> {
+            }));
+            addDrawableChild(blackButton("Reset", rightX + 112, topY + 84, 42, 16, btn -> {
                 ProxDataState.get().clearReceiptRows();
                 receiptScrollOffset = 0;
                 ProxFirebaseClient.economyChanged();
                 calcFeedback = "Nota direset.";
-            }).dimensions(rightX + 112, topY + 84, 42, 16).build());
-            addDrawableChild(ButtonWidget.builder(Text.literal("Discord"), btn -> {
+            }));
+            addDrawableChild(blackButton("Discord", rightX + 157, topY + 84, 53, 16, btn -> {
                 if (ProxDataState.get().getReceiptRows().isEmpty()) {
                     calcFeedback = "Nota masih kosong!";
                     return;
                 }
                 calcFeedback = "Mengirim ke Discord...";
                 ProxFirebaseClient.sendReceiptToDiscordAsync(getActorName()).thenAccept(ok ->
-                    calcFeedback = ok ? "Nota terkirim ke Discord!" : "Gagal kirim ke Discord."
+                    calcFeedback = ok ? "Nota terkirim ke Discord!" : "Gagal kirim Discord."
                 );
-            }).dimensions(rightX + 157, topY + 84, 53, 16).build());
+            }));
 
             int resY = topY + 104;
-            addDrawableChild(ButtonWidget.builder(Text.literal("▲"), btn -> {
+            addDrawableChild(blackButton("▲", rightX + rightW - 44, resY + 74, 17, 13, btn -> {
                 if (receiptScrollOffset > 0) receiptScrollOffset--;
-            }).dimensions(rightX + rightW - 44, resY + 74, 17, 13).build());
-            addDrawableChild(ButtonWidget.builder(Text.literal("▼"), btn -> {
+            }));
+            addDrawableChild(blackButton("▼", rightX + rightW - 26, resY + 74, 17, 13, btn -> {
                 int max = Math.max(0, ProxDataState.get().getReceiptRows().size() - 3);
                 if (receiptScrollOffset < max) receiptScrollOffset++;
-            }).dimensions(rightX + rightW - 26, resY + 74, 17, 13).build());
+            }));
         }
     }
 
@@ -517,12 +705,15 @@ public class ProxEconomyScreen extends Screen {
             double net = Math.max(0.0, ProxDataState.get().getReceiptNetTotal());
             if (net > 0) splitPoolValue = formatPlainNumber(net);
         }
+        if (mode == 6 && !personalCalcLoaded) {
+            loadPersonalCalcItems();
+        }
         syncPriceFieldFromSelected();
         rebuildWidgets();
     }
 
     private void saveCurrentBomToCloud() {
-        List<ProxDataState.CraftingRecipe> recipes = ProxDataState.get().getCraftingRecipes();
+        List<ProxDataState.CraftingRecipe> recipes = getFilteredRecipes();
         if (recipes.isEmpty()) return;
         int idx = Math.floorMod(selectedItemIndex, recipes.size());
         ProxDataState.CraftingRecipe recipe = recipes.get(idx);
@@ -550,7 +741,12 @@ public class ProxEconomyScreen extends Screen {
         if (totalPcs <= 0) return;
 
         double unitPrice = parseDoubleSafe(customPriceField != null ? customPriceField.getText() : customPriceValue, getCalcUnitPrice(item));
-        String src = (calcMode == 0) ? "Etharia" : (calcMode == 1 ? "PROX Jual" : "PROX Beli");
+        String src = switch (calcMode) {
+            case 0 -> "Etharia";
+            case 1 -> "PROX Jual";
+            case 6 -> "Pribadi";
+            default -> "PROX Beli";
+        };
         String type = tradeIsSell ? "JUAL" : "BELI";
 
         ProxDataState.get().addReceiptRow(new ProxDataState.ReceiptRow(
@@ -574,40 +770,61 @@ public class ProxEconomyScreen extends Screen {
     }
 
     private void initMarketTableTab(int left, int contentY) {
-        addDrawableChild(ButtonWidget.builder(Text.literal("Etharia Guild"), btn -> {
+        addDrawableChild(blackButton("Etharia", left + 14, contentY, 54, 18, btn -> {
             showEthariaTable = true;
             tableScrollOffset = 0;
             tableSelectedIndex = 0;
             bursaFeedback = "";
             rebuildWidgets();
-        }).dimensions(left + 14, contentY, 96, 18).build());
+        }));
 
-        addDrawableChild(ButtonWidget.builder(Text.literal("PROX Regulasi"), btn -> {
+        addDrawableChild(blackButton("PROX", left + 70, contentY, 44, 18, btn -> {
             showEthariaTable = false;
             tableScrollOffset = 0;
             tableSelectedIndex = 0;
             bursaFeedback = "";
             rebuildWidgets();
-        }).dimensions(left + 114, contentY, 96, 18).build());
+        }));
 
-        addDrawableChild(ButtonWidget.builder(Text.literal("Reset Default"), btn -> {
-            if (!ensureUnlockedForEdit()) return;
-            if (showEthariaTable) ProxDataState.get().resetEthariaDefaults();
-            else ProxDataState.get().resetProxDefaults();
-            ProxFirebaseClient.economyChanged();
-            bursaFeedback = "Default tersimpan.";
-            rebuildWidgets();
-        }).dimensions(left + 216, contentY, 90, 18).build());
+        addDrawableChild(blackButton("Pribadi", left + 116, contentY, 52, 18, btn ->
+            this.client.setScreen(new ProxUserRegScreen(this))
+        ));
 
-        addDrawableChild(ButtonWidget.builder(Text.literal("▲"), btn -> {
+        bursaSearchField = new TextFieldWidget(this.textRenderer, left + 172, contentY, 152, 18, Text.literal("Cari item..."));
+        bursaSearchField.setMaxLength(32);
+        bursaSearchField.setPlaceholder(Text.literal("Cari item..."));
+        bursaSearchField.setText(bursaSearchQuery);
+        bursaSearchField.setChangedListener(text -> {
+            bursaSearchQuery = text;
+            tableScrollOffset = 0;
+            tableSelectedIndex = 0;
+        });
+        addDrawableChild(bursaSearchField);
+
+        bursaTierBtn = blackButton("Tier: " + bursaTierFilter, left + 328, contentY, 74, 18, btn -> {
+            bursaTierFilter = switch (bursaTierFilter) {
+                case "ALL" -> "LOW";
+                case "LOW" -> "MEDIUM";
+                case "MEDIUM" -> "HIGH";
+                default -> "ALL";
+            };
+            if (bursaTierBtn != null) {
+                bursaTierBtn.setMessage(Text.literal("Tier: " + bursaTierFilter));
+            }
+            tableScrollOffset = 0;
+            tableSelectedIndex = 0;
+        });
+        addDrawableChild(bursaTierBtn);
+
+        addDrawableChild(blackButton("▲", left + PANEL_W - 62, contentY, 22, 18, btn -> {
             if (tableScrollOffset > 0) tableScrollOffset--;
-        }).dimensions(left + PANEL_W - 62, contentY, 22, 18).build());
+        }));
 
-        addDrawableChild(ButtonWidget.builder(Text.literal("▼"), btn -> {
+        addDrawableChild(blackButton("▼", left + PANEL_W - 36, contentY, 22, 18, btn -> {
             List<ProxDataState.MarketItem> items = getTableItems();
             int max = Math.max(0, items.size() - 8);
             if (tableScrollOffset < max) tableScrollOffset++;
-        }).dimensions(left + PANEL_W - 36, contentY, 22, 18).build());
+        }));
 
         List<ProxDataState.MarketItem> items = getTableItems();
         if (items.isEmpty()) return;
@@ -622,26 +839,29 @@ public class ProxEconomyScreen extends Screen {
             editBuyOrEthField.setText(formatPlainNumber(selected.sellPrice));
             addDrawableChild(editBuyOrEthField);
 
-            addDrawableChild(ButtonWidget.builder(Text.literal("Tier: " + selected.tier), btn -> {
+            itemTierBtn = blackButton("Tier: " + selected.tier, left + 214, editY + 14, 110, 18, btn -> {
                 if (!ensureUnlockedForEdit()) return;
                 selected.tier = switch (selected.tier) {
                     case "LOW" -> "MEDIUM";
                     case "MEDIUM" -> "HIGH";
                     default -> "LOW";
                 };
-                btn.setMessage(Text.literal("Tier: " + selected.tier));
+                if (itemTierBtn != null) {
+                    itemTierBtn.setMessage(Text.literal("Tier: " + selected.tier));
+                }
                 ProxFirebaseClient.economyChanged();
                 bursaFeedback = "Tier " + selected.name + " -> " + selected.tier;
-            }).dimensions(left + 214, editY + 14, 110, 18).build());
+            });
+            addDrawableChild(itemTierBtn);
 
-            addDrawableChild(ButtonWidget.builder(Text.literal("Simpan Harga"), btn -> {
+            addDrawableChild(blackButton("Simpan Harga", left + 332, editY + 14, 112, 18, btn -> {
                 if (!ensureUnlockedForEdit()) return;
                 double newP = parseDoubleSafe(editBuyOrEthField.getText(), selected.sellPrice);
                 selected.buyPrice = newP;
                 selected.sellPrice = newP;
                 ProxFirebaseClient.economyChanged();
                 bursaFeedback = "Tersimpan: " + selected.name + " = V$" + MONEY_FMT.format(newP);
-            }).dimensions(left + 332, editY + 14, 112, 18).build());
+            }));
         } else {
             editBuyOrEthField = new TextFieldWidget(this.textRenderer, left + 130, editY + 14, 74, 18, Text.literal("Beli"));
             editBuyOrEthField.setMaxLength(10);
@@ -655,13 +875,13 @@ public class ProxEconomyScreen extends Screen {
             editSellField.setText(formatPlainNumber(selected.sellPrice));
             addDrawableChild(editSellField);
 
-            addDrawableChild(ButtonWidget.builder(Text.literal("Simpan Harga"), btn -> {
+            addDrawableChild(blackButton("Simpan Harga", left + 324, editY + 14, 120, 18, btn -> {
                 if (!ensureUnlockedForEdit()) return;
                 selected.buyPrice = parseDoubleSafe(editBuyOrEthField.getText(), selected.buyPrice);
                 selected.sellPrice = parseDoubleSafe(editSellField.getText(), selected.sellPrice);
                 ProxFirebaseClient.economyChanged();
                 bursaFeedback = "Tersimpan: " + selected.name;
-            }).dimensions(left + 324, editY + 14, 120, 18).build());
+            }));
         }
     }
 
@@ -677,64 +897,58 @@ public class ProxEconomyScreen extends Screen {
     }
 
     private List<ProxDataState.MarketItem> getTableItems() {
-        return showEthariaTable
+        List<ProxDataState.MarketItem> base = showEthariaTable
             ? ProxDataState.get().getEthariaExchangeItems()
             : ProxDataState.get().getProxRegulationItems();
+        String q = bursaSearchQuery == null ? "" : bursaSearchQuery.trim().toLowerCase(Locale.ROOT);
+        List<ProxDataState.MarketItem> filtered = new ArrayList<>();
+        for (ProxDataState.MarketItem item : base) {
+            boolean matchesQuery = q.isEmpty()
+                || item.name().toLowerCase(Locale.ROOT).contains(q)
+                || item.tier().toLowerCase(Locale.ROOT).contains(q);
+            boolean matchesTier = "ALL".equals(bursaTierFilter)
+                || item.tier().equalsIgnoreCase(bursaTierFilter);
+            if (matchesQuery && matchesTier) {
+                filtered.add(item);
+            }
+        }
+        return filtered;
     }
 
     private void initSettingsTab(int left, int contentY) {
         ProxConfigManager.ProxConfig cfg = ProxConfigManager.get();
-        boolean showPlain = revealSecretsTemporarily || !cfg.hideSensitiveFields;
+        boolean showPin = revealPinTemporarily;
 
-        // Baris 1: Firebase URL (tersembunyi otomatis) + Room Code
-        firebaseUrlField = new TextFieldWidget(this.textRenderer, left + 14, contentY + 12, 326, 18, Text.literal("Firebase URL"));
-        firebaseUrlField.setMaxLength(256);
-        firebaseUrlField.setText(maskSecret(cfg.firebaseUrl, showPlain));
-        addDrawableChild(firebaseUrlField);
-
-        roomCodeField = new TextFieldWidget(this.textRenderer, left + 346, contentY + 12, 108, 18, Text.literal("Room"));
+        roomCodeField = new TextFieldWidget(this.textRenderer, left + 14, contentY + 14, 140, 18, Text.literal("Room Code"));
         roomCodeField.setMaxLength(32);
         roomCodeField.setText(cfg.roomCode);
         addDrawableChild(roomCodeField);
 
-        // Baris 2: Login Akun Member (IGN + PIN) & Discord Webhook (tersembunyi otomatis)
-        memberIgnField = new TextFieldWidget(this.textRenderer, left + 14, contentY + 44, 110, 18, Text.literal("IGN MC"));
+        memberIgnField = new TextFieldWidget(this.textRenderer, left + 162, contentY + 14, 160, 18, Text.literal("IGN MC"));
         memberIgnField.setMaxLength(32);
         String defaultIgn = cfg.memberUsername.isBlank() ? getActorName() : cfg.memberUsername;
         memberIgnField.setText(defaultIgn);
         addDrawableChild(memberIgnField);
 
-        memberPinField = new TextFieldWidget(this.textRenderer, left + 130, contentY + 44, 72, 18, Text.literal("PIN"));
+        memberPinField = new TextFieldWidget(this.textRenderer, left + 330, contentY + 14, 124, 18, Text.literal("PIN"));
         memberPinField.setMaxLength(8);
-        memberPinField.setText(maskSecret(cfg.memberPin, showPlain));
+        memberPinField.setText(maskSecret(cfg.memberPin, showPin));
         addDrawableChild(memberPinField);
 
-        webhookUrlField = new TextFieldWidget(this.textRenderer, left + 208, contentY + 44, 246, 18, Text.literal("Webhook"));
-        webhookUrlField.setMaxLength(256);
-        webhookUrlField.setText(maskSecret(cfg.discordWebhookUrl, showPlain));
-        addDrawableChild(webhookUrlField);
-
-        // Baris Tombol 1
-        addDrawableChild(ButtonWidget.builder(Text.literal("Simpan & Login PIN"), btn -> {
+        addDrawableChild(blackButton("Simpan & Login PIN", left + 14, contentY + 42, 128, 20, btn -> {
             ProxConfigManager.ProxConfig c = ProxConfigManager.get();
-
-            String fbInput = firebaseUrlField.getText().trim();
-            if (!isMaskedPlaceholder(fbInput)) c.firebaseUrl = fbInput;
 
             String pinInput = memberPinField.getText().trim();
             if (!isMaskedPlaceholder(pinInput)) c.memberPin = pinInput;
-
-            String whInput = webhookUrlField.getText().trim();
-            if (!isMaskedPlaceholder(whInput)) c.discordWebhookUrl = whInput;
 
             c.roomCode = roomCodeField.getText().trim();
             c.memberUsername = memberIgnField.getText().trim();
             c.autoConnectFirebase = !c.firebaseUrl.isBlank();
             c.hideSensitiveFields = true;
-            revealSecretsTemporarily = false;
+            revealPinTemporarily = false;
             ProxConfigManager.save();
 
-            settingsFeedback = "Data disimpan & disembunyikan. Memverifikasi...";
+            settingsFeedback = "Memverifikasi akun & menyinkronkan room...";
             ProxFirebaseClient.verifyAndBindAccountAsync(c.memberUsername, c.memberPin).thenAccept(ok -> {
                 MinecraftClient.getInstance().execute(() -> {
                     settingsFeedback = ProxDataState.get().getAccountStatusMsg();
@@ -745,58 +959,76 @@ public class ProxEconomyScreen extends Screen {
                     rebuildWidgets();
                 });
             });
-        }).dimensions(left + 14, contentY + 68, 148, 20).build());
+        }));
 
-        addDrawableChild(ButtonWidget.builder(Text.literal("Putus Cloud (Aman)"), btn -> {
+        addDrawableChild(blackButton("Refresh", left + 146, contentY + 42, 80, 20, btn -> {
+            settingsFeedback = "Menyinkronkan data dari cloud...";
+            ProxFirebaseClient.pullRoomAsync();
+            ProxFirebaseClient.pullEconomyAsync().thenAccept(ok ->
+                MinecraftClient.getInstance().execute(() -> {
+                    settingsFeedback = ok ? "Refresh berhasil!" : "Gagal refresh. Cek koneksi / Room.";
+                    rebuildWidgets();
+                })
+            );
+        }));
+
+        addDrawableChild(blackButton("Putus Cloud", left + 230, contentY + 42, 108, 20, btn -> {
             ProxConfigManager.ProxConfig c = ProxConfigManager.get();
             c.autoConnectFirebase = false;
             ProxConfigManager.save();
-            ProxDataState.get().setSyncStatus("OFFLINE (AMAN)");
-            ProxDataState.get().setAccountAuthState(false, "", "GUEST", "Koneksi Firebase diputus (Mode Aman).");
-            settingsFeedback = "Koneksi diputus. Mode lokal aman.";
+            ProxDataState.get().setSyncStatus("BELUM LOGIN");
+            ProxDataState.get().setAccountAuthState(false, "", "GUEST", "Koneksi cloud diputus.");
+            settingsFeedback = "Koneksi diputus.";
             rebuildWidgets();
-        }).dimensions(left + 168, contentY + 68, 134, 20).build());
+        }));
 
-        addDrawableChild(ButtonWidget.builder(Text.literal("Geser Posisi HUD"), btn ->
+        addDrawableChild(blackButton("Geser HUD", left + 342, contentY + 42, 112, 20, btn ->
             MinecraftClient.getInstance().setScreen(new HudDragScreen(this))
-        ).dimensions(left + 308, contentY + 68, 146, 20).build());
+        ));
 
-        // Baris Tombol 2: HUD ON/OFF, Sembunyi/Tampil Data, Transparansi
-        addDrawableChild(ButtonWidget.builder(Text.literal("HUD [O]: " + (cfg.showHud ? "ON" : "OFF")), btn -> {
+        hudToggleBtn = blackButton("HUD [O]: " + (cfg.showHud ? "ON" : "OFF"), left + 14, contentY + 68, 108, 20, btn -> {
             cfg.showHud = !cfg.showHud;
-            btn.setMessage(Text.literal("HUD [O]: " + (cfg.showHud ? "ON" : "OFF")));
+            if (hudToggleBtn != null) {
+                hudToggleBtn.setMessage(Text.literal("HUD [O]: " + (cfg.showHud ? "ON" : "OFF")));
+            }
             ProxConfigManager.save();
-        }).dimensions(left + 14, contentY + 92, 108, 20).build());
+        });
+        addDrawableChild(hudToggleBtn);
 
-        addDrawableChild(ButtonWidget.builder(
-            Text.literal(showPlain ? "Sembunyi Data" : "Tampil Data"),
-            btn -> {
-                revealSecretsTemporarily = !revealSecretsTemporarily;
-                rebuildWidgets();
-            }
-        ).dimensions(left + 126, contentY + 92, 102, 20).build());
+        addDrawableChild(blackButton(showPin ? "Sembunyi PIN" : "Tampil PIN", left + 126, contentY + 68, 102, 20, btn -> {
+            revealPinTemporarily = !revealPinTemporarily;
+            rebuildWidgets();
+        }));
 
-        addDrawableChild(ButtonWidget.builder(
-            Text.literal("Menu: " + (cfg.transparentUi ? "Transp" : "Solid")),
-            btn -> {
-                cfg.transparentUi = !cfg.transparentUi;
-                btn.setMessage(Text.literal("Menu: " + (cfg.transparentUi ? "Transp" : "Solid")));
-                ProxConfigManager.save();
+        menuModeBtn = blackButton("Menu: " + (cfg.transparentUi ? "Transp" : "Solid"), left + 232, contentY + 68, 108, 20, btn -> {
+            cfg.transparentUi = !cfg.transparentUi;
+            if (menuModeBtn != null) {
+                menuModeBtn.setMessage(Text.literal("Menu: " + (cfg.transparentUi ? "Transp" : "Solid")));
             }
-        ).dimensions(left + 232, contentY + 92, 108, 20).build());
+            ProxConfigManager.save();
+        });
+        addDrawableChild(menuModeBtn);
 
-        addDrawableChild(ButtonWidget.builder(
-            Text.literal("HUD BG: " + (cfg.transparentHud ? "Transp" : "Solid")),
-            btn -> {
-                cfg.transparentHud = !cfg.transparentHud;
-                btn.setMessage(Text.literal("HUD BG: " + (cfg.transparentHud ? "Transp" : "Solid")));
-                ProxConfigManager.save();
+        hudBgBtn = blackButton("HUD BG: " + (cfg.transparentHud ? "Transp" : "Solid"), left + 344, contentY + 68, 110, 20, btn -> {
+            cfg.transparentHud = !cfg.transparentHud;
+            if (hudBgBtn != null) {
+                hudBgBtn.setMessage(Text.literal("HUD BG: " + (cfg.transparentHud ? "Transp" : "Solid")));
             }
-        ).dimensions(left + 344, contentY + 92, 110, 20).build());
+            ProxConfigManager.save();
+        });
+        addDrawableChild(hudBgBtn);
+
+        int boxBtnY = contentY + 98 + 120;
+        String role = ProxDataState.get().getVerifiedRole();
+        if ("ADMIN".equalsIgnoreCase(role) || "LEADER".equalsIgnoreCase(role)) {
+            addDrawableChild(blackButton("Admin Monitor", left + 24, boxBtnY, 120, 20, btn ->
+                this.client.setScreen(new ProxAdminMonitorScreen(this))
+            ));
+        }
     }
 
     private int getLeftListSize() {
-        if (calcMode == 3) return ProxDataState.get().getCraftingRecipes().size();
+        if (calcMode == 3) return getFilteredRecipes().size();
         return getCalcMarketItems().size();
     }
 
@@ -810,14 +1042,14 @@ public class ProxEconomyScreen extends Screen {
             int left = panelLeft();
             int top = panelTop();
 
-            if (mouseX >= left && mouseX <= left + 116 && mouseY >= top && mouseY <= top + 34) {
+            if (mouseX >= left && mouseX <= left + 108 && mouseY >= top && mouseY <= top + 34) {
                 this.draggingWindow = true;
                 this.dragOffsetX = (int) mouseX - left;
                 this.dragOffsetY = (int) mouseY - top;
                 return true;
             }
 
-            if (activeTab == 1 && calcMode <= 3) {
+            if (activeTab == 1 && (calcMode <= 3 || calcMode == 6)) {
                 int listX = left + 14;
                 int listY = top + 42 + 44;
                 int listW = 210;
@@ -851,7 +1083,8 @@ public class ProxEconomyScreen extends Screen {
                 }
             }
         }
-        return super.mouseClicked(new Click(mouseX, mouseY, click.buttonInfo()), doubled);
+        Click scaledClick = new Click(mouseX, mouseY, click.buttonInfo());
+        return super.mouseClicked(scaledClick, doubled);
     }
 
     @Override
@@ -865,7 +1098,8 @@ public class ProxEconomyScreen extends Screen {
             rebuildWidgets();
             return true;
         }
-        return super.mouseDragged(new Click(toVirtual(click.x()), toVirtual(click.y()), click.buttonInfo()), deltaX / guiScale(), deltaY / guiScale());
+        Click scaledClick = new Click(toVirtual(click.x()), toVirtual(click.y()), click.buttonInfo());
+        return super.mouseDragged(scaledClick, deltaX / guiScale(), deltaY / guiScale());
     }
 
     @Override
@@ -875,7 +1109,8 @@ public class ProxEconomyScreen extends Screen {
             ProxConfigManager.save();
             return true;
         }
-        return super.mouseReleased(new Click(toVirtual(click.x()), toVirtual(click.y()), click.buttonInfo()));
+        Click scaledClick = new Click(toVirtual(click.x()), toVirtual(click.y()), click.buttonInfo());
+        return super.mouseReleased(scaledClick);
     }
 
     @Override
@@ -899,10 +1134,10 @@ public class ProxEconomyScreen extends Screen {
         context.drawText(this.textRenderer, "PROX", left + 20, top + 10, TEXT_WHITE, true);
         context.fill(left + 48, top + 9, left + 72, top + 19, ACCENT_CRIMSON);
         context.drawText(this.textRenderer, "HUB", left + 51, top + 10, TEXT_WHITE, false);
-        context.drawText(this.textRenderer, "Dungeon Studio", left + 20, top + 21, TEXT_MUTED, false);
+        context.drawText(this.textRenderer, "LimitCY Studio", left + 20, top + 21, TEXT_MUTED, false);
 
-        int[] tabXs = {left + 120, left + 187, left + 254, left + 301};
-        int[] tabWs = {64, 64, 44, 72};
+        int[] tabXs = {left + 110, left + 175, left + 240, left + 285};
+        int[] tabWs = {62, 62, 42, 72};
         context.fill(tabXs[activeTab], top + 30, tabXs[activeTab] + tabWs[activeTab], top + 32, ACCENT_CRIMSON);
 
         int contentY = top + 42;
@@ -913,32 +1148,36 @@ public class ProxEconomyScreen extends Screen {
     }
 
     private void renderBossTimerBackgrounds(DrawContext context, int left, int contentY) {
-        int midY = contentY + 54;
+        long now = System.currentTimeMillis();
+        int midY = contentY + 48;
         int leftCardW = 248;
         int rightCardX = left + 14 + leftCardW + 8;
         int rightCardW = PANEL_W - 28 - leftCardW - 8;
-        int midH = 66;
+        int midH = 58;
 
         context.fill(left + 14, midY, left + 14 + leftCardW, midY + midH, bgCard());
         context.fill(left + 14, midY, left + 16, midY + midH, ACCENT_CRIMSON);
         context.fill(rightCardX, midY, rightCardX + rightCardW, midY + midH, bgCard());
 
-        int gridTop = contentY + 142;
+        int gridTop = contentY + 138;
         int cardW = 216;
-        int cardH = 54;
-        for (int i = 0; i < 4; i++) {
+        int cardH = 56;
+        List<ProxDataState.BossTimer> timers = ProxDataState.get().getAllBossTimers();
+        for (int i = 0; i < timers.size(); i++) {
+            ProxDataState.BossTimer timer = timers.get(i);
             int col = i % 2;
             int row = i / 2;
             int cx = left + 14 + col * (cardW + 8);
-            int cy = gridTop + row * (cardH + 8);
+            int cy = gridTop + row * (cardH + 6);
             context.fill(cx, cy, cx + cardW, cy + cardH, bgCard());
-            context.fill(cx, cy, cx + 2, cy + cardH, ACCENT_CRIMSON);
+            int barColor = (i == selectedBossIndex) ? TEXT_AMBER : (timer.isReady(now) ? TEXT_GREEN : ACCENT_CRIMSON);
+            context.fill(cx, cy, cx + 2, cy + cardH, barColor);
         }
     }
 
     private void renderCalculatorBackgrounds(DrawContext context, int left, int contentY) {
-        int[] modeXs = {left + 14, left + 81, left + 152, left + 223, left + 274, left + 329};
-        int[] modeWs = {64, 68, 68, 48, 52, 72};
+        int[] modeXs = {left + 14, left + 70, left + 134, left + 198, left + 242, left + 288, left + 356};
+        int[] modeWs = {54, 62, 62, 42, 44, 66, 56};
         context.fill(modeXs[calcMode], contentY + 18, modeXs[calcMode] + modeWs[calcMode], contentY + 20, ACCENT_CRIMSON);
 
         int listX = left + 14;
@@ -968,8 +1207,9 @@ public class ProxEconomyScreen extends Screen {
     }
 
     private void renderMarketTableBackgrounds(DrawContext context, int left, int contentY) {
-        int activeX = showEthariaTable ? left + 14 : left + 114;
-        context.fill(activeX, contentY + 18, activeX + 96, contentY + 20, ACCENT_CRIMSON);
+        int activeX = showEthariaTable ? left + 14 : left + 70;
+        int activeW = showEthariaTable ? 54 : 44;
+        context.fill(activeX, contentY + 18, activeX + activeW, contentY + 20, ACCENT_CRIMSON);
 
         int tableY = contentY + 24;
         int tableW = PANEL_W - 28;
@@ -981,9 +1221,9 @@ public class ProxEconomyScreen extends Screen {
     }
 
     private void renderSettingsBackgrounds(DrawContext context, int left, int contentY) {
-        int boxY = contentY + 120;
-        context.fill(left + 14, boxY, left + PANEL_W - 14, boxY + 126, bgCard());
-        context.fill(left + 14, boxY, left + 16, boxY + 126, ACCENT_CRIMSON);
+        int boxY = contentY + 98;
+        context.fill(left + 14, boxY, left + PANEL_W - 14, boxY + 148, bgCard());
+        context.fill(left + 14, boxY, left + 16, boxY + 148, ACCENT_CRIMSON);
     }
 
     @Override
@@ -1016,64 +1256,65 @@ public class ProxEconomyScreen extends Screen {
 
         context.drawText(this.textRenderer, "Precision That", left + 14, contentY + 2, TEXT_WHITE, true);
         context.drawText(this.textRenderer, "Commands", left + 98, contentY + 2, ACCENT_CRIMSON, true);
-        context.drawText(this.textRenderer, "Siklus 1 jam untuk 4 Raja Dungeon & Sinkronisasi Guild Room.", left + 14, contentY + 14, TEXT_MUTED, false);
+        context.drawText(this.textRenderer, "Siklus 1 jam / manual & deteksi chat otomatis.", left + 14, contentY + 14, TEXT_MUTED, false);
 
         if (!bossFeedback.isEmpty()) {
             int fw = this.textRenderer.getWidth(bossFeedback);
             context.drawText(this.textRenderer, bossFeedback, left + PANEL_W - 14 - fw, contentY + 2, TEXT_GREEN, false);
         }
 
-        int midY = contentY + 54;
+        int midY = contentY + 48;
         int leftCardW = 248;
         int rightCardX = left + 14 + leftCardW + 8;
 
         ProxDataState.BossTimer spotlight = ProxDataState.get().getNextSpawnSpotlight(now);
-        context.drawText(this.textRenderer, "NEXT SPAWN SPOTLIGHT", left + 22, midY + 8, TEXT_RED, false);
-        context.drawText(this.textRenderer, spotlight.displayName, left + 22, midY + 22, TEXT_WHITE, true);
-        context.drawText(this.textRenderer, spotlight.location, left + 22, midY + 34, TEXT_MUTED, false);
+        context.drawText(this.textRenderer, "NEXT SPAWN SPOTLIGHT", left + 22, midY + 6, TEXT_RED, false);
+        context.drawText(this.textRenderer, spotlight.displayName, left + 22, midY + 19, TEXT_WHITE, true);
+        context.drawText(this.textRenderer, spotlight.location, left + 22, midY + 30, TEXT_MUTED, false);
 
-        // Kotak timer countdown di spotlight
-        context.fill(left + 22, midY + 46, left + 94, midY + 60, bgCardAlt());
-        context.drawText(this.textRenderer, formatTimerText(spotlight, now), left + 43, midY + 49, getTimerColor(spotlight, now), true);
+        context.fill(left + 22, midY + 41, left + 94, midY + 53, bgCardAlt());
+        context.drawText(this.textRenderer, formatTimerText(spotlight, now), left + 43, midY + 43, getTimerColor(spotlight, now), true);
 
         int readyCount = ProxDataState.get().getReadyBossCount(now);
         int bursaCount = ProxDataState.get().getEthariaExchangeItems().size();
         int proxCount = ProxDataState.get().getProxRegulationItems().size();
 
-        context.drawText(this.textRenderer, "SIAP", rightCardX + 12, midY + 10, TEXT_MUTED, false);
-        context.drawText(this.textRenderer, readyCount + "/4", rightCardX + 12, midY + 22, readyCount > 0 ? TEXT_GREEN : TEXT_WHITE, true);
+        context.drawText(this.textRenderer, "SIAP", rightCardX + 12, midY + 8, TEXT_MUTED, false);
+        context.drawText(this.textRenderer, readyCount + "/4", rightCardX + 12, midY + 20, readyCount > 0 ? TEXT_GREEN : TEXT_WHITE, true);
 
-        context.drawText(this.textRenderer, "BURSA", rightCardX + 58, midY + 10, TEXT_MUTED, false);
-        context.drawText(this.textRenderer, String.valueOf(bursaCount), rightCardX + 58, midY + 22, TEXT_WHITE, true);
+        context.drawText(this.textRenderer, "BURSA", rightCardX + 58, midY + 8, TEXT_MUTED, false);
+        context.drawText(this.textRenderer, String.valueOf(bursaCount), rightCardX + 58, midY + 20, TEXT_WHITE, true);
 
-        context.drawText(this.textRenderer, "PROX", rightCardX + 108, midY + 10, TEXT_MUTED, false);
-        context.drawText(this.textRenderer, String.valueOf(proxCount), rightCardX + 108, midY + 22, TEXT_WHITE, true);
+        context.drawText(this.textRenderer, "PROX", rightCardX + 108, midY + 8, TEXT_MUTED, false);
+        context.drawText(this.textRenderer, String.valueOf(proxCount), rightCardX + 108, midY + 20, TEXT_WHITE, true);
 
-        context.drawText(this.textRenderer, "CLOUD: " + ProxDataState.get().getSyncStatus(), rightCardX + 12, midY + 44, TEXT_AMBER, false);
+        context.drawText(this.textRenderer, "CLOUD: " + ProxDataState.get().getSyncStatus(), rightCardX + 12, midY + 40, TEXT_AMBER, false);
 
-        context.drawText(this.textRenderer, "Daftar 4 Raja Dungeon", left + 14, contentY + 128, TEXT_WHITE, true);
+        int customY = contentY + 114;
+        context.drawText(this.textRenderer, "MIN:", left + 166, customY + 5, TEXT_MUTED, false);
+        context.drawText(this.textRenderer, "DTK:", left + 226, customY + 5, TEXT_MUTED, false);
 
-        int gridTop = contentY + 142;
+        int gridTop = contentY + 138;
         int cardW = 216;
-        int cardH = 54;
+        int cardH = 56;
         List<ProxDataState.BossTimer> timers = ProxDataState.get().getAllBossTimers();
         for (int i = 0; i < timers.size(); i++) {
             ProxDataState.BossTimer timer = timers.get(i);
             int col = i % 2;
             int row = i / 2;
             int cx = left + 14 + col * (cardW + 8);
-            int cy = gridTop + row * (cardH + 8);
+            int cy = gridTop + row * (cardH + 6);
 
             context.drawText(this.textRenderer, timer.displayName, cx + 10, cy + 8, TEXT_WHITE, true);
             context.drawText(this.textRenderer, timer.location, cx + 10, cy + 20, TEXT_MUTED, false);
 
             String timeStr = formatTimerText(timer, now);
             int timeCol = getTimerColor(timer, now);
-            context.drawText(this.textRenderer, timeStr, cx + 10, cy + 38, timeCol, true);
+            context.drawText(this.textRenderer, timeStr, cx + 10, cy + 37, timeCol, true);
 
-            String badge = timer.spawnAt == null ? "UNSET" : (timer.isReady(now) ? "READY" : "COOLDOWN");
+            String badge = (i == selectedBossIndex) ? "SELECTED" : (timer.spawnAt == null ? "UNSET" : (timer.isReady(now) ? "READY" : "COOLDOWN"));
             int bw = this.textRenderer.getWidth(badge);
-            context.drawText(this.textRenderer, badge, cx + cardW - bw - 10, cy + 10, timeCol, false);
+            context.drawText(this.textRenderer, badge, cx + cardW - bw - 8, cy + 10, i == selectedBossIndex ? TEXT_AMBER : timeCol, false);
         }
     }
 
@@ -1119,7 +1360,11 @@ public class ProxEconomyScreen extends Screen {
             int topY = contentY + 24;
             context.drawText(this.textRenderer, "SPLIT LOOT PARTY", rightX + 10, topY + 6, TEXT_WHITE, true);
             context.drawText(this.textRenderer, "TOTAL LOOT (V$):", rightX + 10, topY + 18, TEXT_MUTED, false);
-            context.drawText(this.textRenderer, "PARTY: " + splitPartySize + " ORG", rightX + 36, topY + 89, TEXT_WHITE, false);
+
+            String partyTxt = "PARTY: " + splitPartySize;
+            int pw = this.textRenderer.getWidth(partyTxt);
+            int centerBetweenBtns = rightX + 32 + (54 - pw) / 2;
+            context.drawText(this.textRenderer, partyTxt, centerBetweenBtns, topY + 89, TEXT_WHITE, false);
 
             double totalPool = parseDoubleSafe(splitPoolField != null ? splitPoolField.getText() : splitPoolValue, 0.0);
             double taxAmt = totalPool * (splitGuildTaxPercent / 100.0);
@@ -1134,11 +1379,13 @@ public class ProxEconomyScreen extends Screen {
             return;
         }
 
-        context.drawText(this.textRenderer, "PILIH ITEM (KLIK)", left + 14, contentY + 28, TEXT_MUTED, false);
-
         if (calcMode == 3) {
-            List<ProxDataState.CraftingRecipe> recipes = ProxDataState.get().getCraftingRecipes();
-            int sel = Math.floorMod(selectedItemIndex, Math.max(1, recipes.size()));
+            List<ProxDataState.CraftingRecipe> recipes = getFilteredRecipes();
+            if (recipes.isEmpty()) {
+                context.drawText(this.textRenderer, "Item tidak ditemukan.", listX + 8, listY + 10, TEXT_MUTED, false);
+                return;
+            }
+            int sel = Math.floorMod(selectedItemIndex, recipes.size());
             for (int r = 0; r < visibleRows; r++) {
                 int idx = calcScrollOffset + r;
                 if (idx >= recipes.size()) break;
@@ -1156,7 +1403,14 @@ public class ProxEconomyScreen extends Screen {
             renderBomRightPanel(context, left + 236, contentY + 24, recipes.get(sel));
         } else {
             List<ProxDataState.MarketItem> items = getCalcMarketItems();
-            int sel = Math.floorMod(selectedItemIndex, Math.max(1, items.size()));
+            if (items.isEmpty()) {
+                String emptyMsg = (calcMode == 6)
+                    ? "Belum ada item regulasi pribadi."
+                    : "Item tidak ditemukan.";
+                context.drawText(this.textRenderer, emptyMsg, listX + 8, listY + 10, TEXT_MUTED, false);
+                return;
+            }
+            int sel = Math.floorMod(selectedItemIndex, items.size());
             for (int r = 0; r < visibleRows; r++) {
                 int idx = calcScrollOffset + r;
                 if (idx >= items.size()) break;
@@ -1265,7 +1519,7 @@ public class ProxEconomyScreen extends Screen {
 
     private void renderMarketTableTab(DrawContext context, int left, int contentY) {
         List<ProxDataState.MarketItem> items = getTableItems();
-        int sel = Math.floorMod(tableSelectedIndex, Math.max(1, items.size()));
+        int sel = items.isEmpty() ? 0 : Math.floorMod(tableSelectedIndex, items.size());
 
         int tableY = contentY + 24;
         int tableW = PANEL_W - 28;
@@ -1276,24 +1530,28 @@ public class ProxEconomyScreen extends Screen {
         context.drawText(this.textRenderer, showEthariaTable ? "HARGA / EACH" : "BELI  /  JUAL", left + 335, tableY + 6, TEXT_MUTED, false);
 
         int rowsStartY = tableY + 20;
-        for (int i = 0; i < 8; i++) {
-            int idx = tableScrollOffset + i;
-            if (idx >= items.size()) break;
-            ProxDataState.MarketItem item = items.get(idx);
-            int ry = rowsStartY + i * rowH;
-            if (idx == sel) {
-                context.fill(left + 16, ry, left + 12 + tableW, ry + rowH - 1, bgCardAlt());
-                context.fill(left + 16, ry, left + 18, ry + rowH - 1, ACCENT_CRIMSON);
-            } else if (i % 2 == 0) {
-                context.fill(left + 16, ry, left + 12 + tableW, ry + rowH - 1, ProxConfigManager.get().transparentUi ? 0x44171B24 : 0xFF171B24);
-            }
-            context.drawText(this.textRenderer, item.name(), left + 22, ry + 5, TEXT_WHITE, false);
-            context.drawText(this.textRenderer, item.tier(), left + 195, ry + 5, TEXT_AMBER, false);
+        if (items.isEmpty()) {
+            context.drawText(this.textRenderer, "Tidak ada barang yang cocok dengan filter.", left + 22, rowsStartY + 12, TEXT_MUTED, false);
+        } else {
+            for (int i = 0; i < 8; i++) {
+                int idx = tableScrollOffset + i;
+                if (idx >= items.size()) break;
+                ProxDataState.MarketItem item = items.get(idx);
+                int ry = rowsStartY + i * rowH;
+                if (idx == sel) {
+                    context.fill(left + 16, ry, left + 12 + tableW, ry + rowH - 1, bgCardAlt());
+                    context.fill(left + 16, ry, left + 18, ry + rowH - 1, ACCENT_CRIMSON);
+                } else if (i % 2 == 0) {
+                    context.fill(left + 16, ry, left + 12 + tableW, ry + rowH - 1, ProxConfigManager.get().transparentUi ? 0x44171B24 : 0xFF171B24);
+                }
+                context.drawText(this.textRenderer, item.name(), left + 22, ry + 5, TEXT_WHITE, false);
+                context.drawText(this.textRenderer, item.tier(), left + 195, ry + 5, TEXT_AMBER, false);
 
-            String pStr = showEthariaTable
-                ? ("V$" + MONEY_FMT.format(item.sellPrice))
-                : ("V$" + MONEY_FMT.format(item.buyPrice) + " / V$" + MONEY_FMT.format(item.sellPrice));
-            context.drawText(this.textRenderer, pStr, left + 335, ry + 5, TEXT_GREEN, false);
+                String pStr = showEthariaTable
+                    ? ("V$" + MONEY_FMT.format(item.sellPrice))
+                    : ("V$" + MONEY_FMT.format(item.buyPrice) + " / V$" + MONEY_FMT.format(item.sellPrice));
+                context.drawText(this.textRenderer, pStr, left + 335, ry + 5, TEXT_GREEN, false);
+            }
         }
 
         int editY = contentY + 206;
@@ -1314,21 +1572,19 @@ public class ProxEconomyScreen extends Screen {
     private void renderSettingsTab(DrawContext context, int left, int contentY) {
         ProxConfigManager.ProxConfig cfg = ProxConfigManager.get();
 
-        context.drawText(this.textRenderer, "FIREBASE REALTIME DB URL (TERSEMBUNYI)", left + 14, contentY + 2, TEXT_MUTED, false);
-        context.drawText(this.textRenderer, "ROOM CODE", left + 346, contentY + 2, TEXT_MUTED, false);
+        context.drawText(this.textRenderer, "ROOM CODE", left + 14, contentY + 4, TEXT_MUTED, false);
+        context.drawText(this.textRenderer, "IGN MINECRAFT", left + 162, contentY + 4, TEXT_MUTED, false);
+        context.drawText(this.textRenderer, "PIN DISCORD", left + 330, contentY + 4, TEXT_MUTED, false);
 
-        context.drawText(this.textRenderer, "IGN MINECRAFT", left + 14, contentY + 34, TEXT_MUTED, false);
-        context.drawText(this.textRenderer, "PIN DISCORD", left + 130, contentY + 34, TEXT_MUTED, false);
-        context.drawText(this.textRenderer, "DISCORD WEBHOOK URL (TERSEMBUNYI)", left + 208, contentY + 34, TEXT_MUTED, false);
-
-        int boxY = contentY + 120;
+        int boxY = contentY + 98;
         boolean verified = ProxDataState.get().isAccountVerified();
-        context.drawText(this.textRenderer, "AKUN: " + ProxDataState.get().getAccountStatusMsg(), left + 24, boxY + 10, verified ? TEXT_GREEN : TEXT_AMBER, true);
-        context.drawText(this.textRenderer, "STATUS CLOUD: " + ProxDataState.get().getSyncStatus(), left + 24, boxY + 26, TEXT_WHITE, false);
-        context.drawText(this.textRenderer, "SKALA GUI: " + String.format(Locale.US, "%.1fx", cfg.guiScale) + " (Tombol -/+ atau Ctrl+Scroll)", left + 24, boxY + 42, TEXT_MUTED, false);
-        context.drawText(this.textRenderer, "HUD [O]: " + (cfg.showHud ? "ON" : "OFF") + " | SKALA HUD: " + String.format(Locale.US, "%.1fx", cfg.hudScale), left + 24, boxY + 58, TEXT_MUTED, false);
+        context.drawText(this.textRenderer, "AKUN: " + ProxDataState.get().getAccountStatusMsg(), left + 24, boxY + 12, verified ? TEXT_GREEN : TEXT_AMBER, true);
+        context.drawText(this.textRenderer, "STATUS CLOUD: " + ProxDataState.get().getSyncStatus(), left + 24, boxY + 28, TEXT_WHITE, false);
+        context.drawText(this.textRenderer, "SKALA GUI: " + String.format(Locale.US, "%.1fx", cfg.guiScale) + " (Tombol -/+ atau Ctrl+Scroll)", left + 24, boxY + 44, TEXT_MUTED, false);
+        context.drawText(this.textRenderer, "HUD [O]: " + (cfg.showHud ? "ON" : "OFF") + " | SKALA HUD: " + String.format(Locale.US, "%.1fx", cfg.hudScale), left + 24, boxY + 60, TEXT_MUTED, false);
+        context.drawText(this.textRenderer, "KEAMANAN: Endpoint Firebase & Webhook disembunyikan dari GUI.", left + 24, boxY + 80, TEXT_MUTED, false);
         if (!settingsFeedback.isEmpty()) {
-            context.drawText(this.textRenderer, settingsFeedback, left + 24, boxY + 76, TEXT_GREEN, false);
+            context.drawText(this.textRenderer, settingsFeedback, left + 24, boxY + 100, TEXT_GREEN, false);
         }
     }
 
@@ -1358,7 +1614,6 @@ public class ProxEconomyScreen extends Screen {
 
     @Override
     public boolean mouseScrolled(double mouseX, double mouseY, double horizontalAmount, double verticalAmount) {
-        // Ctrl + Scroll untuk memperbesar / memperkecil GUI PROX HUB
         boolean ctrlDown = InputUtil.isKeyPressed(MinecraftClient.getInstance().getWindow(), GLFW.GLFW_KEY_LEFT_CONTROL)
             || InputUtil.isKeyPressed(MinecraftClient.getInstance().getWindow(), GLFW.GLFW_KEY_RIGHT_CONTROL);
         if (ctrlDown) {
@@ -1367,7 +1622,7 @@ public class ProxEconomyScreen extends Screen {
         }
 
         double vx = toVirtual(mouseX);
-        if (activeTab == 1 && calcMode <= 3) {
+        if (activeTab == 1 && (calcMode <= 3 || calcMode == 6)) {
             int left = panelLeft();
             int rightX = left + 236;
             if (vx >= rightX && calcMode != 3) {
@@ -1436,6 +1691,68 @@ public class ProxEconomyScreen extends Screen {
             return Math.max(0, Integer.parseInt(raw.trim()));
         } catch (NumberFormatException e) {
             return fallback;
+        }
+    }
+
+    private static final class BlackButtonWidget extends ClickableWidget {
+        private static final int FILL_NORM = 0xFF3A3F48;
+        private static final int FILL_HOVER = 0xFF4A505C;
+        private static final int FILL_DISABLED = 0xFF23272E;
+        private static final int BORDER_NORM = 0xFF525866;
+        private static final int BORDER_HOVER = 0xFF6B7384;
+        private static final int BORDER_DISABLED = 0xFF343942;
+
+        private final ButtonWidget.PressAction onPress;
+
+        BlackButtonWidget(int x, int y, int width, int height, Text message, ButtonWidget.PressAction onPress) {
+            super(x, y, width, height, message);
+            this.onPress = onPress;
+        }
+
+        @Override
+        protected void renderWidget(DrawContext context, int mouseX, int mouseY, float delta) {
+            int x = this.getX();
+            int y = this.getY();
+            int w = this.getWidth();
+            int h = this.getHeight();
+
+            boolean hovered = this.active && this.isHovered();
+            int fill = !this.active ? FILL_DISABLED : (hovered ? FILL_HOVER : FILL_NORM);
+            int border = !this.active ? BORDER_DISABLED : (hovered ? BORDER_HOVER : BORDER_NORM);
+
+            context.fill(x, y, x + w, y + h, fill);
+            context.fill(x, y, x + w, y + 1, border);
+            context.fill(x, y + h - 1, x + w, y + h, border);
+            context.fill(x, y, x + 1, y + h, border);
+            context.fill(x + w - 1, y, x + w, y + h, border);
+
+            var tr = MinecraftClient.getInstance().textRenderer;
+            Text label = this.getMessage();
+            int textColor = !this.active ? TEXT_MUTED : (hovered ? TEXT_WHITE : TEXT_BTN);
+            int textY = y + (h - 8) / 2;
+            int textWidth = tr.getWidth(label);
+            int avail = Math.max(1, w - 6);
+
+            if (textWidth <= avail) {
+                int textX = x + (w - textWidth) / 2;
+                context.drawText(tr, label, textX, textY, textColor, true);
+            } else {
+                context.enableScissor(x + 3, y + 1, x + w - 3, y + h - 1);
+                context.drawText(tr, label, x + 3, textY, textColor, true);
+                context.disableScissor();
+            }
+        }
+
+        @Override
+        public void onClick(Click click, boolean doubled) {
+            if (this.active && this.onPress != null) {
+                this.onPress.onPress(null);
+            }
+        }
+
+        @Override
+        protected void appendClickableNarrations(NarrationMessageBuilder builder) {
+            this.appendDefaultNarrations(builder);
         }
     }
 }

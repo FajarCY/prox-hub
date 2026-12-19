@@ -56,7 +56,7 @@ public final class BossTimerHud {
         MinecraftClient client = MinecraftClient.getInstance();
         if (client != null && client.getSoundManager() != null) {
             client.getSoundManager().play(
-                PositionedSoundInstance.ui(SoundEvents.BLOCK_NOTE_BLOCK_BELL.value(), 1.2f, 0.85f)
+                PositionedSoundInstance.master(SoundEvents.BLOCK_NOTE_BLOCK_BELL.value(), 1.2f, 0.85f)
             );
         }
     }

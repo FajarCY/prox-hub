@@ -76,15 +76,17 @@ public class HudDragScreen extends Screen {
 
     @Override
     public boolean mouseClicked(Click click, boolean doubled) {
+        double mouseX = click.x();
+        double mouseY = click.y();
         if (click.button() == 0) {
             ProxConfigManager.ProxConfig cfg = ProxConfigManager.get();
             int w = BossTimerHud.getHudWidth();
             int h = BossTimerHud.getHudHeight();
-            if (click.x() >= cfg.hudX && click.x() <= cfg.hudX + w
-                && click.y() >= cfg.hudY && click.y() <= cfg.hudY + h) {
+            if (mouseX >= cfg.hudX && mouseX <= cfg.hudX + w
+                && mouseY >= cfg.hudY && mouseY <= cfg.hudY + h) {
                 this.dragging = true;
-                this.dragOffsetX = (int) click.x() - cfg.hudX;
-                this.dragOffsetY = (int) click.y() - cfg.hudY;
+                this.dragOffsetX = (int) mouseX - cfg.hudX;
+                this.dragOffsetY = (int) mouseY - cfg.hudY;
                 return true;
             }
         }

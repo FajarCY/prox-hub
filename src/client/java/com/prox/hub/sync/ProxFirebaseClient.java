@@ -8,6 +8,7 @@ import com.google.gson.JsonParser;
 import com.prox.hub.config.ProxConfigManager;
 import com.prox.hub.model.ProxDataState;
 import net.minecraft.client.MinecraftClient;
+import org.mindrot.jbcrypt.BCrypt;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -19,6 +20,7 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.CompletableFuture;
@@ -30,40 +32,15 @@ public final class ProxFirebaseClient {
         .connectTimeout(Duration.ofSeconds(6))
         .build();
 
+    private static final String PROXY_BASE_URL = "https://web-prox-indexhtml.vercel.app/api/prox";
+
     private ProxFirebaseClient() {
     }
 
+    public record RoomSummary(String roomCode, long updatedAt, String lastActor) {}
+
     private static boolean isConnectionAllowed() {
-        ProxConfigManager.ProxConfig cfg = ProxConfigManager.get();
-        return cfg.autoConnectFirebase && cfg.firebaseUrl != null && !cfg.firebaseUrl.isBlank();
-    }
-
-    private static String normalizeBaseUrl() {
-        ProxConfigManager.ProxConfig cfg = ProxConfigManager.get();
-        if (cfg.firebaseUrl == null || cfg.firebaseUrl.isBlank()) {
-            return null;
-        }
-        String base = cfg.firebaseUrl.trim();
-        while (base.endsWith("/")) {
-            base = base.substring(0, base.length() - 1);
-        }
-        if (!base.startsWith("http://") && !base.startsWith("https://")) {
-            return null;
-        }
-        return base;
-    }
-
-    private static String buildRoomEndpoint() {
-        String base = normalizeBaseUrl();
-        if (base == null) return null;
-        String encodedRoom = URLEncoder.encode(ProxConfigManager.get().roomCode, StandardCharsets.UTF_8).replace("+", "%20");
-        return base + "/dungeon_rooms/" + encodedRoom + ".json";
-    }
-
-    private static String buildEconomyEndpoint() {
-        String base = normalizeBaseUrl();
-        if (base == null) return null;
-        return base + "/economy.json";
+        return ProxConfigManager.get().autoConnectFirebase;
     }
 
     public static String sha256(String input) {
@@ -96,16 +73,17 @@ public final class ProxFirebaseClient {
         return "Player";
     }
 
-    /**
-     * Verifikasi Akun IGN + PIN dan mengunci akun secara permanen ke UUID Minecraft pemain ini
-     * sehingga tidak dapat dipakai oleh pemain lain meski PIN diketahui.
-     */
+    private static CompletableFuture<HttpResponse<String>> postProxy(JsonObject body) {
+        HttpRequest req = HttpRequest.newBuilder()
+            .uri(URI.create(PROXY_BASE_URL))
+            .timeout(Duration.ofSeconds(8))
+            .header("Content-Type", "application/json")
+            .POST(HttpRequest.BodyPublishers.ofString(GSON.toJson(body), StandardCharsets.UTF_8))
+            .build();
+        return HTTP.sendAsync(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+    }
+
     public static CompletableFuture<Boolean> verifyAndBindAccountAsync(String ignInput, String pinInput) {
-        String base = normalizeBaseUrl();
-        if (base == null) {
-            ProxDataState.get().setAccountAuthState(false, "", "GUEST", "Isi URL Firebase terlebih dahulu.");
-            return CompletableFuture.completedFuture(false);
-        }
         String ign = ignInput == null ? "" : ignInput.trim();
         String pin = pinInput == null ? "" : pinInput.trim();
         if (ign.isEmpty() || pin.isEmpty()) {
@@ -113,106 +91,111 @@ public final class ProxFirebaseClient {
             return CompletableFuture.completedFuture(false);
         }
 
-        // Cek kesesuaian IGN yang diinput dengan nama sesi Minecraft yang sedang aktif
         String activeMcName = currentActor();
-        if (!activeMcName.equalsIgnoreCase(ign)) {
-            String warn = "DITOLAK: Akun MC aktif (" + activeMcName + ") tidak cocok dengan IGN (" + ign + ")!";
+        String myUuid = getClientUuidString();
+
+        boolean inputMatchesSession = activeMcName.equalsIgnoreCase(ign) || myUuid.equalsIgnoreCase(ign);
+        if (!inputMatchesSession) {
+            String warn = "DITOLAK: Akun MC aktif (" + activeMcName + ") tidak cocok dengan input (" + ign + ")!";
             ProxDataState.get().setAccountAuthState(false, "", "GUEST", warn);
             logAuditAsync("LOGIN_REJECTED_IGN_MISMATCH", activeMcName + " mencoba memakai akun " + ign);
             return CompletableFuture.completedFuture(false);
         }
 
-        String memberKey = ign.toLowerCase(Locale.ROOT);
-        String memberUrl = base + "/guild_members/" + URLEncoder.encode(memberKey, StandardCharsets.UTF_8) + ".json";
-        String myUuid = getClientUuidString();
-        String inputHash = sha256(pin);
+        JsonObject authReq = new JsonObject();
+        authReq.addProperty("action", "auth");
+        authReq.addProperty("ign", ign);
+        authReq.addProperty("uuid", myUuid);
 
-        HttpRequest req = HttpRequest.newBuilder()
-            .uri(URI.create(memberUrl))
-            .timeout(Duration.ofSeconds(8))
-            .GET()
-            .build();
+        String inputSha256 = sha256(pin);
 
-        return HTTP.sendAsync(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8))
+        return postProxy(authReq)
             .thenCompose(resp -> {
                 if (resp.statusCode() < 200 || resp.statusCode() >= 300) {
-                    ProxDataState.get().setAccountAuthState(false, "", "GUEST", "HTTP Error " + resp.statusCode());
-                    return CompletableFuture.completedFuture(false);
-                }
-                String body = resp.body();
-                if (body == null || body.isBlank() || "null".equals(body.trim())) {
-                    ProxDataState.get().setAccountAuthState(false, "", "GUEST", "Akun tidak ditemukan. Daftar di Discord!");
-                    return CompletableFuture.completedFuture(false);
-                }
-                JsonObject obj = JsonParser.parseString(body).getAsJsonObject();
-                boolean active = !obj.has("active") || obj.get("active").getAsBoolean();
-                if (!active) {
-                    ProxDataState.get().setAccountAuthState(false, "", "GUEST", "Akun dinonaktifkan oleh Admin.");
+                    ProxDataState.get().setAccountAuthState(false, "", "GUEST", "Akun tidak ditemukan / HTTP " + resp.statusCode());
                     return CompletableFuture.completedFuture(false);
                 }
 
-                String storedHash = getStringOrNull(obj, "pinHash");
-                if (storedHash == null || !storedHash.equalsIgnoreCase(inputHash)) {
+                JsonObject resObj = JsonParser.parseString(resp.body()).getAsJsonObject();
+                if (!resObj.has("ok") || !resObj.get("ok").getAsBoolean() || !resObj.has("account")) {
+                    ProxDataState.get().setAccountAuthState(false, "", "GUEST", "Akun tidak ditemukan di server.");
+                    return CompletableFuture.completedFuture(false);
+                }
+
+                String matchedKey = getStringOrNull(resObj, "key");
+                JsonObject obj = resObj.getAsJsonObject("account");
+
+                boolean isLocked = obj.has("is_locked") && obj.get("is_locked").getAsBoolean();
+                long lockedUntil = obj.has("locked_until") && obj.get("locked_until").isJsonPrimitive()
+                    ? obj.get("locked_until").getAsLong() : 0L;
+                if (isLocked || (lockedUntil > System.currentTimeMillis())) {
+                    ProxDataState.get().setAccountAuthState(false, "", "GUEST", "Akun dikunci oleh Admin.");
+                    return CompletableFuture.completedFuture(false);
+                }
+
+                String storedHash = getStringOrNull(obj, "pin_hash");
+                boolean pinOk = false;
+                if (storedHash != null && storedHash.startsWith("$2")) {
+                    pinOk = BCrypt.checkpw(pin, storedHash);
+                } else if (storedHash != null) {
+                    pinOk = storedHash.equalsIgnoreCase(inputSha256);
+                }
+
+                if (!pinOk) {
                     ProxDataState.get().setAccountAuthState(false, "", "GUEST", "PIN salah!");
-                    logAuditAsync("LOGIN_WRONG_PIN", "Percobaan PIN salah pada akun " + ign + " (UUID: " + myUuid + ")");
+                    logAuditAsync("LOGIN_WRONG_PIN", "Percobaan PIN salah pada akun " + activeMcName + " (UUID: " + myUuid + ")");
                     return CompletableFuture.completedFuture(false);
                 }
 
-                String boundUuid = getStringOrNull(obj, "boundUuid");
+                String gameUuid = getStringOrNull(obj, "game_uuid");
                 String role = getStringOrNull(obj, "role");
-                if (role == null || role.isBlank()) role = "MEMBER";
+                if (role == null || role.isBlank()) role = "member";
 
-                if (boundUuid != null && !boundUuid.isBlank() && !boundUuid.equalsIgnoreCase(myUuid)) {
+                if (gameUuid != null && !gameUuid.isBlank() && !gameUuid.equalsIgnoreCase(myUuid)) {
                     String msg = "TERKUNCI: Akun ini sudah terikat ke device/UUID lain!";
                     ProxDataState.get().setAccountAuthState(false, "", "GUEST", msg);
-                    logAuditAsync("ACCOUNT_SHARE_BLOCKED", "UUID " + myUuid + " ditolak mengakses akun " + ign + " (milik UUID " + boundUuid + ")");
+                    logAuditAsync("ACCOUNT_SHARE_BLOCKED", "UUID " + myUuid + " ditolak mengakses akun " + activeMcName);
                     return CompletableFuture.completedFuture(false);
                 }
 
-                // Jika belum terikat UUID, ikat otomatis sekarang ke UUID pemain ini
-                if (boundUuid == null || boundUuid.isBlank()) {
-                    JsonObject bindPatch = new JsonObject();
-                    bindPatch.addProperty("boundUuid", myUuid);
-                    bindPatch.addProperty("boundAt", System.currentTimeMillis());
-                    HttpRequest patchReq = HttpRequest.newBuilder()
-                        .uri(URI.create(memberUrl))
-                        .timeout(Duration.ofSeconds(8))
-                        .header("Content-Type", "application/json")
-                        .method("PATCH", HttpRequest.BodyPublishers.ofString(GSON.toJson(bindPatch), StandardCharsets.UTF_8))
-                        .build();
-                    HTTP.sendAsync(patchReq, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+                if ((gameUuid == null || gameUuid.isBlank()) && matchedKey != null) {
+                    JsonObject bindReq = new JsonObject();
+                    bindReq.addProperty("action", "bind_uuid");
+                    bindReq.addProperty("memberKey", matchedKey);
+                    bindReq.addProperty("uuid", myUuid);
+                    postProxy(bindReq);
                 }
 
-                ProxDataState.get().setAccountAuthState(true, ign, role, "Terverifikasi (" + role + ") • UUID Locked");
-                logAuditAsync("LOGIN_SUCCESS", ign + " login dari Mod 1.21.11 (UUID: " + myUuid + ")");
+                String displayName = getStringOrNull(obj, "nickname");
+                if (displayName == null || displayName.isBlank()) displayName = activeMcName;
+                String roleUpper = role.toUpperCase(Locale.ROOT);
+
+                ProxDataState.get().setAccountAuthState(true, displayName, roleUpper, "Terverifikasi (" + roleUpper + ") • UUID Locked");
+                ProxConfigManager.grantPinSession24Hours();
+                logAuditAsync("LOGIN_SUCCESS", displayName + " login dari Mod (UUID: " + myUuid + ")");
                 return CompletableFuture.completedFuture(true);
             })
             .exceptionally(ex -> {
-                ProxDataState.get().setAccountAuthState(false, "", "GUEST", "Gagal koneksi: " + ex.getMessage());
+                ProxDataState.get().setAccountAuthState(false, "", "GUEST", "Gagal koneksi proxy: " + ex.getMessage());
                 return false;
             });
     }
 
     public static void logAuditAsync(String action, String detail) {
         if (!isConnectionAllowed()) return;
-        String base = normalizeBaseUrl();
-        if (base == null) return;
 
         JsonObject logEntry = new JsonObject();
         logEntry.addProperty("timestamp", System.currentTimeMillis());
         logEntry.addProperty("actor", currentActor());
         logEntry.addProperty("uuid", getClientUuidString());
-        logEntry.addProperty("source", "MOD_1.21.11");
+        logEntry.addProperty("source", "MOD_1.21.8");
         logEntry.addProperty("action", action);
         logEntry.addProperty("detail", detail);
 
-        HttpRequest req = HttpRequest.newBuilder()
-            .uri(URI.create(base + "/audit_logs.json"))
-            .timeout(Duration.ofSeconds(6))
-            .header("Content-Type", "application/json")
-            .POST(HttpRequest.BodyPublishers.ofString(GSON.toJson(logEntry), StandardCharsets.UTF_8))
-            .build();
-        HTTP.sendAsync(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+        JsonObject body = new JsonObject();
+        body.addProperty("action", "audit");
+        body.add("entry", logEntry);
+        postProxy(body);
     }
 
     public static CompletableFuture<Boolean> pullRoomAsync() {
@@ -220,15 +203,12 @@ public final class ProxFirebaseClient {
             ProxDataState.get().setSyncStatus("OFFLINE (AMAN)");
             return CompletableFuture.completedFuture(false);
         }
-        String endpoint = buildRoomEndpoint();
-        if (endpoint == null) {
-            ProxDataState.get().setSyncStatus("NO URL");
-            return CompletableFuture.completedFuture(false);
-        }
+        String encodedRoom = URLEncoder.encode(ProxConfigManager.get().roomCode, StandardCharsets.UTF_8);
+        String url = PROXY_BASE_URL + "?action=room&roomCode=" + encodedRoom;
 
         ProxDataState.get().setSyncStatus("SYNCING");
         HttpRequest request = HttpRequest.newBuilder()
-            .uri(URI.create(endpoint))
+            .uri(URI.create(url))
             .timeout(Duration.ofSeconds(8))
             .GET()
             .build();
@@ -245,10 +225,95 @@ public final class ProxFirebaseClient {
                 return true;
             })
             .exceptionally(ex -> {
-                LOGGER.warn("Firebase GET failed: {}", ex.getMessage());
+                LOGGER.warn("Proxy GET room failed: {}", ex.getMessage());
                 ProxDataState.get().setSyncStatus("NET ERR");
                 return false;
             });
+    }
+
+    public static CompletableFuture<List<RoomSummary>> fetchActiveRoomsAsync() {
+        if (!isConnectionAllowed()) {
+            return CompletableFuture.completedFuture(List.of());
+        }
+        String url = PROXY_BASE_URL + "?action=rooms";
+        HttpRequest req = HttpRequest.newBuilder()
+            .uri(URI.create(url))
+            .timeout(Duration.ofSeconds(8))
+            .GET()
+            .build();
+
+        return HTTP.sendAsync(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8))
+            .thenApply(resp -> {
+                if (resp.statusCode() < 200 || resp.statusCode() >= 300) return List.<RoomSummary>of();
+                JsonElement el = JsonParser.parseString(resp.body());
+                if (!el.isJsonArray()) return List.<RoomSummary>of();
+                List<RoomSummary> list = new ArrayList<>();
+                for (JsonElement item : el.getAsJsonArray()) {
+                    if (!item.isJsonObject()) continue;
+                    JsonObject obj = item.getAsJsonObject();
+                    String code = getStringOrNull(obj, "roomCode");
+                    Long updatedAt = getLongOrNull(obj, "updatedAt");
+                    String actor = getStringOrNull(obj, "lastActor");
+                    if (code != null && !code.isBlank()) {
+                        list.add(new RoomSummary(code, updatedAt != null ? updatedAt : 0L, actor != null ? actor : "-"));
+                    }
+                }
+                return list;
+            })
+            .exceptionally(ex -> List.of());
+    }
+
+    public static CompletableFuture<JsonObject> fetchUserRegulationAsync(String ign) {
+        if (!isConnectionAllowed() || ign == null || ign.isBlank()) {
+            return CompletableFuture.completedFuture(new JsonObject());
+        }
+        String url = PROXY_BASE_URL + "?action=user_reg&ign=" + URLEncoder.encode(ign.trim(), StandardCharsets.UTF_8);
+        HttpRequest req = HttpRequest.newBuilder()
+            .uri(URI.create(url))
+            .timeout(Duration.ofSeconds(8))
+            .GET()
+            .build();
+        return HTTP.sendAsync(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8))
+            .thenApply(resp -> {
+                if (resp.statusCode() < 200 || resp.statusCode() >= 300) return new JsonObject();
+                JsonElement el = JsonParser.parseString(resp.body());
+                return el.isJsonObject() ? el.getAsJsonObject() : new JsonObject();
+            })
+            .exceptionally(ex -> new JsonObject());
+    }
+
+    public static CompletableFuture<JsonObject> fetchAllUserRegulationsAsync() {
+        if (!isConnectionAllowed()) {
+            return CompletableFuture.completedFuture(new JsonObject());
+        }
+        String url = PROXY_BASE_URL + "?action=all_user_regs";
+        HttpRequest req = HttpRequest.newBuilder()
+            .uri(URI.create(url))
+            .timeout(Duration.ofSeconds(8))
+            .GET()
+            .build();
+        return HTTP.sendAsync(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8))
+            .thenApply(resp -> {
+                if (resp.statusCode() < 200 || resp.statusCode() >= 300) return new JsonObject();
+                JsonElement el = JsonParser.parseString(resp.body());
+                return el.isJsonObject() ? el.getAsJsonObject() : new JsonObject();
+            })
+            .exceptionally(ex -> new JsonObject());
+    }
+
+    public static CompletableFuture<Boolean> pushUserRegulationAsync(String ign, JsonArray itemsArray) {
+        if (!isConnectionAllowed() || ign == null || ign.isBlank()) {
+            return CompletableFuture.completedFuture(false);
+        }
+        JsonObject body = new JsonObject();
+        body.addProperty("action", "user_reg_save");
+        body.addProperty("ign", ign);
+        body.addProperty("updatedBy", currentActor());
+        body.add("items", itemsArray);
+
+        return postProxy(body)
+            .thenApply(resp -> resp.statusCode() >= 200 && resp.statusCode() < 300)
+            .exceptionally(ex -> false);
     }
 
     public static CompletableFuture<Boolean> pushBossCustomTimerAsync(String bossKey, int minutes, int seconds, String actor) {
@@ -261,39 +326,22 @@ public final class ProxFirebaseClient {
             return CompletableFuture.completedFuture(true);
         }
 
-        String endpoint = buildRoomEndpoint();
-        if (endpoint == null) return CompletableFuture.completedFuture(false);
-
-        ProxConfigManager.ProxConfig cfg = ProxConfigManager.get();
-        JsonObject bossPayload = new JsonObject();
-        bossPayload.addProperty("killedAt", timer.killedAt);
-        bossPayload.addProperty("spawnAt", timer.spawnAt);
-        bossPayload.addProperty("updatedBy", actor);
-
-        JsonObject patchBody = new JsonObject();
-        patchBody.addProperty("roomCode", cfg.roomCode);
-        patchBody.addProperty("updatedAt", timer.killedAt);
-        patchBody.addProperty("lastActor", actor);
-        patchBody.add("bosses/" + bossKey, bossPayload);
+        JsonObject body = new JsonObject();
+        body.addProperty("action", "boss_timer");
+        body.addProperty("roomCode", ProxConfigManager.get().roomCode);
+        body.addProperty("bossKey", bossKey);
+        body.addProperty("killedAt", timer.killedAt);
+        body.addProperty("spawnAt", timer.spawnAt);
+        body.addProperty("updatedBy", actor);
 
         logAuditAsync("BOSS_TIMER_SET", timer.displayName + " diatur ke " + minutes + "m " + seconds + "s oleh " + actor);
 
-        HttpRequest request = HttpRequest.newBuilder()
-            .uri(URI.create(endpoint))
-            .timeout(Duration.ofSeconds(8))
-            .header("Content-Type", "application/json")
-            .method("PATCH", HttpRequest.BodyPublishers.ofString(GSON.toJson(patchBody), StandardCharsets.UTF_8))
-            .build();
-
-        return HTTP.sendAsync(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8))
+        return postProxy(body)
             .thenApply(response -> {
-                if (response.statusCode() < 200 || response.statusCode() >= 300) {
-                    ProxDataState.get().setSyncStatus("PATCH ERR " + response.statusCode());
-                    return false;
-                }
-                ProxDataState.get().setSyncStatus("SYNCED");
-                ProxDataState.get().setLastSyncAt(System.currentTimeMillis());
-                return true;
+                boolean ok = response.statusCode() >= 200 && response.statusCode() < 300;
+                ProxDataState.get().setSyncStatus(ok ? "SYNCED" : "ERR " + response.statusCode());
+                if (ok) ProxDataState.get().setLastSyncAt(System.currentTimeMillis());
+                return ok;
             })
             .exceptionally(ex -> {
                 ProxDataState.get().setSyncStatus("NET ERR");
@@ -346,99 +394,58 @@ public final class ProxFirebaseClient {
             ProxDataState.get().setSyncStatus("TERKUNCI / OFFLINE");
             return CompletableFuture.completedFuture(false);
         }
-        String ecoEndpoint = buildEconomyEndpoint();
-        String roomEndpoint = buildRoomEndpoint();
-        if (ecoEndpoint == null) return CompletableFuture.completedFuture(false);
 
         ProxDataState.get().setSyncStatus("SYNCING");
         JsonObject payload = ProxDataState.get().buildEconomyJson(currentActor());
-        String jsonBody = GSON.toJson(payload);
 
-        HttpRequest ecoRequest = HttpRequest.newBuilder()
-            .uri(URI.create(ecoEndpoint))
-            .timeout(Duration.ofSeconds(8))
-            .header("Content-Type", "application/json")
-            .PUT(HttpRequest.BodyPublishers.ofString(jsonBody, StandardCharsets.UTF_8))
-            .build();
+        JsonObject body = new JsonObject();
+        body.addProperty("action", "economy_push");
+        body.addProperty("roomCode", ProxConfigManager.get().roomCode);
+        body.add("payload", payload);
 
-        CompletableFuture<Boolean> ecoFuture = HTTP.sendAsync(ecoRequest, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8))
+        return postProxy(body)
             .thenApply(response -> {
                 boolean ok = response.statusCode() >= 200 && response.statusCode() < 300;
-                if (!ok) {
-                    ProxDataState.get().setSyncStatus("ECO ERR " + response.statusCode());
-                } else {
-                    ProxDataState.get().setSyncStatus("SYNCED");
-                    ProxDataState.get().setLastSyncAt(System.currentTimeMillis());
-                }
+                ProxDataState.get().setSyncStatus(ok ? "SYNCED" : "ECO ERR " + response.statusCode());
+                if (ok) ProxDataState.get().setLastSyncAt(System.currentTimeMillis());
                 return ok;
             })
             .exceptionally(ex -> {
                 ProxDataState.get().setSyncStatus("NET ERR");
                 return false;
             });
-
-        if (roomEndpoint != null) {
-            JsonObject roomPatch = new JsonObject();
-            roomPatch.addProperty("roomCode", ProxConfigManager.get().roomCode);
-            roomPatch.add("economy", payload);
-            roomPatch.add("orders", payload.get("orders"));
-            roomPatch.add("bomOrders", payload.get("bomOrders"));
-
-            HttpRequest roomRequest = HttpRequest.newBuilder()
-                .uri(URI.create(roomEndpoint))
-                .timeout(Duration.ofSeconds(8))
-                .header("Content-Type", "application/json")
-                .method("PATCH", HttpRequest.BodyPublishers.ofString(GSON.toJson(roomPatch), StandardCharsets.UTF_8))
-                .build();
-
-            HTTP.sendAsync(roomRequest, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
-        }
-
-        return ecoFuture;
     }
 
     public static CompletableFuture<Boolean> pullEconomyAsync() {
         if (!isConnectionAllowed()) {
             return CompletableFuture.completedFuture(false);
         }
-        String endpoint = buildEconomyEndpoint();
-        if (endpoint == null) return CompletableFuture.completedFuture(false);
+        String url = PROXY_BASE_URL + "?action=economy";
 
         HttpRequest request = HttpRequest.newBuilder()
-            .uri(URI.create(endpoint))
+            .uri(URI.create(url))
             .timeout(Duration.ofSeconds(8))
             .GET()
             .build();
         return HTTP.sendAsync(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8))
-            .thenCompose(response -> {
-                if (response.statusCode() < 200 || response.statusCode() >= 300) {
-                    return CompletableFuture.completedFuture(false);
-                }
+            .thenApply(response -> {
+                if (response.statusCode() < 200 || response.statusCode() >= 300) return false;
                 String body = response.body();
-                if (body == null || body.isBlank() || "null".equals(body.trim())) {
-                    return CompletableFuture.completedFuture(false);
-                }
+                if (body == null || body.isBlank() || "null".equals(body.trim())) return false;
                 JsonElement el = JsonParser.parseString(body);
-                if (!el.isJsonObject()) return CompletableFuture.completedFuture(false);
+                if (!el.isJsonObject()) return false;
                 JsonObject root = el.getAsJsonObject();
                 long remoteAt = (root.has("updatedAt") && root.get("updatedAt").isJsonPrimitive())
                     ? root.get("updatedAt").getAsLong() : 0L;
-                long localAt = ProxDataState.get().getEconomyUpdatedAt();
-                if (remoteAt > localAt) {
+                if (remoteAt > ProxDataState.get().getEconomyUpdatedAt()) {
                     ProxDataState.get().applyRemoteEconomy(root, remoteAt);
-                    return CompletableFuture.completedFuture(true);
                 }
-                return CompletableFuture.completedFuture(true);
+                return true;
             })
             .exceptionally(ex -> false);
     }
 
     public static CompletableFuture<Boolean> sendReceiptToDiscordAsync(String actorName) {
-        String webhookUrl = ProxConfigManager.get().discordWebhookUrl;
-        if (webhookUrl == null || webhookUrl.isBlank() || !webhookUrl.startsWith("https://")) {
-            return CompletableFuture.completedFuture(false);
-        }
-
         List<ProxDataState.ReceiptRow> rows = ProxDataState.get().getReceiptRows();
         if (rows.isEmpty()) return CompletableFuture.completedFuture(false);
 
@@ -474,21 +481,16 @@ public final class ProxFirebaseClient {
         embed.add("fields", fields);
 
         JsonObject footer = new JsonObject();
-        footer.addProperty("text", "LimitCY Studio • PROX HUB 1.21.11");
+        footer.addProperty("text", "LimitCY Studio • PROX HUB");
         embed.add("footer", footer);
 
-        logAuditAsync("RECEIPT_SENT_DISCORD", actorName + " mengirim nota (" + rows.size() + " item, Laba V$" + String.format("%.2f", net) + ")");
-        return postDiscordEmbed(webhookUrl, embed);
+        logAuditAsync("RECEIPT_SENT_DISCORD", actorName + " mengirim nota (" + rows.size() + " item)");
+        return postDiscordEmbedViaProxy(embed);
     }
 
     public static CompletableFuture<Boolean> sendSplitLootToDiscordAsync(
         String actorName, double totalPool, double taxPercent, double taxAmount, int members, double perPerson
     ) {
-        String webhookUrl = ProxConfigManager.get().discordWebhookUrl;
-        if (webhookUrl == null || webhookUrl.isBlank() || !webhookUrl.startsWith("https://")) {
-            return CompletableFuture.completedFuture(false);
-        }
-
         JsonObject embed = new JsonObject();
         embed.addProperty("title", "💰 PEMBAGIAN HASIL PARTY (SPLIT LOOT) — PROX HUB");
         embed.addProperty("description", "Rekap pembagian loot dungeon/farming oleh **" + actorName + "**.");
@@ -502,11 +504,11 @@ public final class ProxFirebaseClient {
         embed.add("fields", fields);
 
         JsonObject footer = new JsonObject();
-        footer.addProperty("text", "LimitCY Studio • PROX HUB 1.21.11");
+        footer.addProperty("text", "LimitCY Studio • PROX HUB");
         embed.add("footer", footer);
 
-        logAuditAsync("SPLIT_LOOT_DISCORD", actorName + " membagikan V$" + String.format("%.2f", totalPool) + " ke " + members + " anggota");
-        return postDiscordEmbed(webhookUrl, embed);
+        logAuditAsync("SPLIT_LOOT_DISCORD", actorName + " membagikan V$" + String.format("%.2f", totalPool));
+        return postDiscordEmbedViaProxy(embed);
     }
 
     private static void addEmbedField(JsonArray fields, String name, String value, boolean inline) {
@@ -517,25 +519,15 @@ public final class ProxFirebaseClient {
         fields.add(f);
     }
 
-    private static CompletableFuture<Boolean> postDiscordEmbed(String webhookUrl, JsonObject embed) {
-        JsonArray embeds = new JsonArray();
-        embeds.add(embed);
+    private static CompletableFuture<Boolean> postDiscordEmbedViaProxy(JsonObject embed) {
+        JsonObject body = new JsonObject();
+        body.addProperty("action", "discord");
+        body.add("embed", embed);
 
-        JsonObject root = new JsonObject();
-        root.addProperty("username", "PROX HUB Kasir");
-        root.add("embeds", embeds);
-
-        HttpRequest request = HttpRequest.newBuilder()
-            .uri(URI.create(webhookUrl.trim()))
-            .timeout(Duration.ofSeconds(8))
-            .header("Content-Type", "application/json")
-            .POST(HttpRequest.BodyPublishers.ofString(GSON.toJson(root), StandardCharsets.UTF_8))
-            .build();
-
-        return HTTP.sendAsync(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8))
+        return postProxy(body)
             .thenApply(resp -> resp.statusCode() >= 200 && resp.statusCode() < 300)
             .exceptionally(ex -> {
-                LOGGER.warn("Gagal mengirim ke Discord Webhook: {}", ex.getMessage());
+                LOGGER.warn("Gagal mengirim Discord via proxy: {}", ex.getMessage());
                 return false;
             });
     }
