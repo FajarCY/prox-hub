@@ -1,6 +1,5 @@
 package com.prox.hub.gui;
 
-import net.minecraft.client.input.KeyInput;
 import com.prox.hub.config.ProxConfigManager;
 import com.prox.hub.model.ProxDataState;
 import com.prox.hub.sync.ProxFirebaseClient;
@@ -108,13 +107,13 @@ public class ProxLockScreen extends Screen {
             })
         );
     }
-@Override
-    public boolean keyPressed(KeyInput input) {
-        if (input.key() == 257 || input.key() == 335) { // Enter / Numpad Enter
+    @Override
+    public boolean keyPressed(int keyCode, int scanCode, int modifiers) {
+        if (keyCode == 257 || keyCode == 335) { // Enter / Numpad Enter
             submitPin();
             return true;
         }
-        return super.keyPressed(input);
+        return super.keyPressed(keyCode, scanCode, modifiers);
     }
 
     @Override

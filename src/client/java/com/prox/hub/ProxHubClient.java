@@ -17,15 +17,12 @@ import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.option.KeyBinding;
 import net.minecraft.client.util.InputUtil;
 import net.minecraft.text.Text;
-import net.minecraft.util.Identifier;
 import org.lwjgl.glfw.GLFW;
 
 import java.util.Locale;
 
 public class ProxHubClient implements ClientModInitializer {
     private static final int POLL_INTERVAL_TICKS = 200; // 10 seconds
-    private static final KeyBinding.Category KEY_CATEGORY =
-        KeyBinding.Category.create(Identifier.of("prox-hub", "general"));
 
     private KeyBinding openHubKey;
     private KeyBinding toggleHudKey;
@@ -49,13 +46,13 @@ public class ProxHubClient implements ClientModInitializer {
             "key.prox-hub.open",
             InputUtil.Type.KEYSYM,
             GLFW.GLFW_KEY_P,
-            KEY_CATEGORY
+            "category.prox-hub.general"
         ));
         toggleHudKey = KeyBindingHelper.registerKeyBinding(new KeyBinding(
             "key.prox-hub.toggle_hud",
             InputUtil.Type.KEYSYM,
             GLFW.GLFW_KEY_O,
-            KEY_CATEGORY
+            "category.prox-hub.general"
         ));
 
         BossTimerHud.register();

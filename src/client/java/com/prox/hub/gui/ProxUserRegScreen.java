@@ -6,7 +6,6 @@ import com.google.gson.JsonObject;
 import com.prox.hub.model.ProxDataState;
 import com.prox.hub.sync.ProxFirebaseClient;
 import net.minecraft.client.MinecraftClient;
-import net.minecraft.client.gui.Click;
 import net.minecraft.client.gui.DrawContext;
 import net.minecraft.client.gui.screen.Screen;
 import net.minecraft.client.gui.widget.ButtonWidget;
@@ -216,10 +215,8 @@ public class ProxUserRegScreen extends Screen {
     }
 
     @Override
-    public boolean mouseClicked(Click click, boolean doubled) {
-        double mouseX = click.x();
-        double mouseY = click.y();
-        if (click.button() == 0) {
+    public boolean mouseClicked(double mouseX, double mouseY, int button) {
+        if (button == 0) {
             int centerX = this.width / 2;
             int panelW = Math.min(460, this.width - 24);
             int left = centerX - panelW / 2;
@@ -248,7 +245,7 @@ public class ProxUserRegScreen extends Screen {
                 }
             }
         }
-        return super.mouseClicked(click, doubled);
+        return super.mouseClicked(mouseX, mouseY, button);
     }
 
     @Override

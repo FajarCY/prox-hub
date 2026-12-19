@@ -7,7 +7,6 @@ import com.prox.hub.hud.BossTimerHud;
 import com.prox.hub.model.ProxDataState;
 import com.prox.hub.sync.ProxFirebaseClient;
 import net.minecraft.client.MinecraftClient;
-import net.minecraft.client.gui.Click;
 import net.minecraft.client.gui.DrawContext;
 import net.minecraft.client.gui.screen.Screen;
 import net.minecraft.client.gui.screen.narration.NarrationMessageBuilder;
@@ -1068,10 +1067,9 @@ public class ProxEconomyScreen extends Screen {
     }
 
     @Override
-    public boolean mouseClicked(Click click, boolean doubled) {
-        double mouseX = toVirtual(click.x());
-        double mouseY = toVirtual(click.y());
-        int button = click.button();
+    public boolean mouseClicked(double rawMouseX, double rawMouseY, int button) {
+        double mouseX = toVirtual(rawMouseX);
+        double mouseY = toVirtual(rawMouseY);
 
         if (button == 0) {
             int left = panelLeft();
@@ -1118,34 +1116,31 @@ public class ProxEconomyScreen extends Screen {
                 }
             }
         }
-        Click scaledClick = new Click(mouseX, mouseY, click.buttonInfo());
-        return super.mouseClicked(scaledClick, doubled);
+        return super.mouseClicked(mouseX, mouseY, button);
     }
 
     @Override
-    public boolean mouseDragged(Click click, double deltaX, double deltaY) {
-        if (this.draggingWindow && click.button() == 0) {
+    public boolean mouseDragged(double rawMouseX, double rawMouseY, int button, double deltaX, double deltaY) {
+        if (this.draggingWindow && button == 0) {
             ProxConfigManager.ProxConfig cfg = ProxConfigManager.get();
             int maxX = Math.max(0, virtualW() - PANEL_W);
             int maxY = Math.max(0, virtualH() - PANEL_H);
-            cfg.panelX = Math.max(0, Math.min(maxX, (int) toVirtual(click.x()) - this.dragOffsetX));
-            cfg.panelY = Math.max(0, Math.min(maxY, (int) toVirtual(click.y()) - this.dragOffsetY));
+            cfg.panelX = Math.max(0, Math.min(maxX, (int) toVirtual(rawMouseX) - this.dragOffsetX));
+            cfg.panelY = Math.max(0, Math.min(maxY, (int) toVirtual(rawMouseY) - this.dragOffsetY));
             rebuildWidgets();
             return true;
         }
-        Click scaledClick = new Click(toVirtual(click.x()), toVirtual(click.y()), click.buttonInfo());
-        return super.mouseDragged(scaledClick, deltaX / guiScale(), deltaY / guiScale());
+        return super.mouseDragged(toVirtual(rawMouseX), toVirtual(rawMouseY), button, deltaX / guiScale(), deltaY / guiScale());
     }
 
     @Override
-    public boolean mouseReleased(Click click) {
-        if (click.button() == 0 && this.draggingWindow) {
+    public boolean mouseReleased(double rawMouseX, double rawMouseY, int button) {
+        if (button == 0 && this.draggingWindow) {
             this.draggingWindow = false;
             ProxConfigManager.save();
             return true;
         }
-        Click scaledClick = new Click(toVirtual(click.x()), toVirtual(click.y()), click.buttonInfo());
-        return super.mouseReleased(scaledClick);
+        return super.mouseReleased(toVirtual(rawMouseX), toVirtual(rawMouseY), button);
     }
 
     @Override
@@ -1779,7 +1774,7 @@ public class ProxEconomyScreen extends Screen {
         }
 
         @Override
-        public void onClick(Click click, boolean doubled) {
+        public void onClick(double mouseX, double mouseY) {
             if (this.active && this.onPress != null) {
                 this.onPress.onPress(null);
             }

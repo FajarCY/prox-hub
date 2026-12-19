@@ -4,7 +4,6 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.prox.hub.config.ProxConfigManager;
 import com.prox.hub.sync.ProxFirebaseClient;
-import net.minecraft.client.gui.Click;
 import net.minecraft.client.gui.DrawContext;
 import net.minecraft.client.gui.screen.Screen;
 import net.minecraft.client.gui.widget.ButtonWidget;
@@ -91,10 +90,8 @@ public class ProxAdminMonitorScreen extends Screen {
     }
 
     @Override
-    public boolean mouseClicked(Click click, boolean doubled) {
-        double mouseX = click.x();
-        double mouseY = click.y();
-        if (click.button() == 0 && showRoomsTab) {
+    public boolean mouseClicked(double mouseX, double mouseY, int button) {
+        if (button == 0 && showRoomsTab) {
             int centerX = this.width / 2;
             int panelW = Math.min(460, this.width - 24);
             int left = centerX - panelW / 2;
@@ -110,7 +107,7 @@ public class ProxAdminMonitorScreen extends Screen {
                 y += 18;
             }
         }
-        return super.mouseClicked(click, doubled);
+        return super.mouseClicked(mouseX, mouseY, button);
     }
 
     @Override

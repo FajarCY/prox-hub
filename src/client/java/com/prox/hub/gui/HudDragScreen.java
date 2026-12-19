@@ -3,7 +3,6 @@ package com.prox.hub.gui;
 import com.prox.hub.config.ProxConfigManager;
 import com.prox.hub.hud.BossTimerHud;
 import net.minecraft.client.MinecraftClient;
-import net.minecraft.client.gui.Click;
 import net.minecraft.client.gui.DrawContext;
 import net.minecraft.client.gui.screen.Screen;
 import net.minecraft.client.gui.widget.ButtonWidget;
@@ -75,10 +74,8 @@ public class HudDragScreen extends Screen {
     }
 
     @Override
-    public boolean mouseClicked(Click click, boolean doubled) {
-        double mouseX = click.x();
-        double mouseY = click.y();
-        if (click.button() == 0) {
+    public boolean mouseClicked(double mouseX, double mouseY, int button) {
+        if (button == 0) {
             ProxConfigManager.ProxConfig cfg = ProxConfigManager.get();
             int w = BossTimerHud.getHudWidth();
             int h = BossTimerHud.getHudHeight();
@@ -90,30 +87,30 @@ public class HudDragScreen extends Screen {
                 return true;
             }
         }
-        return super.mouseClicked(click, doubled);
+        return super.mouseClicked(mouseX, mouseY, button);
     }
 
     @Override
-    public boolean mouseDragged(Click click, double deltaX, double deltaY) {
-        if (this.dragging && click.button() == 0) {
+    public boolean mouseDragged(double mouseX, double mouseY, int button, double deltaX, double deltaY) {
+        if (this.dragging && button == 0) {
             ProxConfigManager.ProxConfig cfg = ProxConfigManager.get();
             int maxX = Math.max(0, this.width - BossTimerHud.getHudWidth());
             int maxY = Math.max(0, this.height - BossTimerHud.getHudHeight());
-            cfg.hudX = Math.max(0, Math.min(maxX, (int) click.x() - this.dragOffsetX));
-            cfg.hudY = Math.max(0, Math.min(maxY, (int) click.y() - this.dragOffsetY));
+            cfg.hudX = Math.max(0, Math.min(maxX, (int) mouseX - this.dragOffsetX));
+            cfg.hudY = Math.max(0, Math.min(maxY, (int) mouseY - this.dragOffsetY));
             return true;
         }
-        return super.mouseDragged(click, deltaX, deltaY);
+        return super.mouseDragged(mouseX, mouseY, button, deltaX, deltaY);
     }
 
     @Override
-    public boolean mouseReleased(Click click) {
-        if (click.button() == 0 && this.dragging) {
+    public boolean mouseReleased(double mouseX, double mouseY, int button) {
+        if (button == 0 && this.dragging) {
             this.dragging = false;
             ProxConfigManager.save();
             return true;
         }
-        return super.mouseReleased(click);
+        return super.mouseReleased(mouseX, mouseY, button);
     }
 
     @Override
