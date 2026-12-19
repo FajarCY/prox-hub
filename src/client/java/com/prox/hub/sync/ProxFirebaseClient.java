@@ -232,9 +232,6 @@ public final class ProxFirebaseClient {
     }
 
     public static CompletableFuture<List<RoomSummary>> fetchActiveRoomsAsync() {
-        if (!isConnectionAllowed()) {
-            return CompletableFuture.completedFuture(List.of());
-        }
         String url = PROXY_BASE_URL + "?action=rooms";
         HttpRequest req = HttpRequest.newBuilder()
             .uri(URI.create(url))
@@ -283,9 +280,6 @@ public final class ProxFirebaseClient {
     }
 
     public static CompletableFuture<JsonObject> fetchAllUserRegulationsAsync() {
-        if (!isConnectionAllowed()) {
-            return CompletableFuture.completedFuture(new JsonObject());
-        }
         String url = PROXY_BASE_URL + "?action=all_user_regs";
         HttpRequest req = HttpRequest.newBuilder()
             .uri(URI.create(url))

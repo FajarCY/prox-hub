@@ -51,8 +51,9 @@ public class ProxAdminMonitorScreen extends Screen {
             else loadAllMemberRegs();
         }).dimensions(left + panelW - 80, 36, 80, 20).build());
 
-        this.addDrawableChild(ButtonWidget.builder(Text.literal("Kembali"), b -> this.client.setScreen(parent))
-            .dimensions(left, this.height - 28, 80, 20).build());
+        this.addDrawableChild(ButtonWidget.builder(Text.literal("Kembali"), b -> {
+            if (this.client != null) this.client.setScreen(parent);
+        }).dimensions(left, this.height - 28, 80, 20).build());
 
         loadRooms();
     }
@@ -93,11 +94,11 @@ public class ProxAdminMonitorScreen extends Screen {
     public boolean mouseClicked(Click click, boolean doubled) {
         double mouseX = click.x();
         double mouseY = click.y();
-        if (showRoomsTab) {
+        if (click.button() == 0 && showRoomsTab) {
             int centerX = this.width / 2;
             int panelW = Math.min(460, this.width - 24);
             int left = centerX - panelW / 2;
-            int y = 78;
+            int y = 88;
             for (ProxFirebaseClient.RoomSummary r : rooms) {
                 if (mouseX >= left && mouseX <= left + panelW && mouseY >= y && mouseY <= y + 16) {
                     ProxConfigManager.get().roomCode = r.roomCode();
@@ -113,40 +114,62 @@ public class ProxAdminMonitorScreen extends Screen {
     }
 
     @Override
+    public void renderBackground(DrawContext ctx, int mouseX, int mouseY, float delta) {
+        super.renderBackground(ctx, mouseX, mouseY, delta);
+        int centerX = this.width / 2;
+        int panelW = Math.min(460, this.width - 24);
+        int left = centerX - panelW / 2;
+        int top = 64;
+        int bottom = this.height - 36;
+        ctx.fill(left, top, left + panelW, bottom, 0xCC0F141E);
+        ctx.fill(left, top + 18, left + panelW, top + 19, 0xFF2D3548);
+    }
+
+    @Override
     public void render(DrawContext ctx, int mouseX, int mouseY, float delta) {
-        this.renderBackground(ctx, mouseX, mouseY, delta);
+        // PENTING (MC 1.21.11): gambar teks SETELAH super.render() dengan warna 8-digit ARGB (0xFF...)
+        super.render(ctx, mouseX, mouseY, delta);
+
         int centerX = this.width / 2;
         int panelW = Math.min(460, this.width - 24);
         int left = centerX - panelW / 2;
 
-        ctx.drawCenteredTextWithShadow(this.textRenderer, "PANEL MONITOR ADMIN • PROX HUB", centerX, 12, 0xFFAA66);
-        ctx.drawCenteredTextWithShadow(this.textRenderer, statusText, centerX, 24, 0xAAAAAA);
+        ctx.drawCenteredTextWithShadow(this.textRenderer, "PANEL MONITOR ADMIN • PROX HUB", centerX, 12, 0xFFFFAA66);
+        ctx.drawCenteredTextWithShadow(this.textRenderer, statusText, centerX, 24, 0xFFCCCCCC);
 
         int top = 64;
         int bottom = this.height - 36;
-        ctx.fill(left, top, left + panelW, bottom, 0x880F141E);
+        int y = top + 24;
 
-        int y = top + 14;
         if (showRoomsTab) {
-            ctx.drawTextWithShadow(this.textRenderer, "Klik nama room untuk langsung pindah:", left + 8, top + 4, 0xFFE58A);
+            ctx.drawTextWithShadow(this.textRenderer, "Klik nama room untuk langsung pindah:", left + 8, top + 5, 0xFFFFE58A);
+            if (rooms.isEmpty()) {
+                ctx.drawCenteredTextWithShadow(this.textRenderer, "Belum ada room aktif / sedang memuat...", centerX, y + 10, 0xFF8899AA);
+                return;
+            }
             for (ProxFirebaseClient.RoomSummary r : rooms) {
                 String time = r.updatedAt() > 0 ? TIME_FMT.format(new Date(r.updatedAt())) : "-";
                 String line = r.roomCode() + "  •  Actor: " + r.lastActor() + "  •  " + time;
                 boolean active = r.roomCode().equalsIgnoreCase(ProxConfigManager.get().roomCode);
-                ctx.drawTextWithShadow(this.textRenderer, (active ? "► " : "") + line, left + 8, y, active ? 0x66FF99 : 0xEEEEEE);
+                if (active) {
+                    ctx.fill(left + 2, y - 3, left + panelW - 2, y + 13, 0x4422C55E);
+                }
+                ctx.drawTextWithShadow(this.textRenderer, (active ? "► " : "") + line, left + 8, y, active ? 0xFF66FF99 : 0xFFEEEEEE);
                 y += 18;
                 if (y > bottom - 14) break;
             }
         } else {
-            ctx.drawTextWithShadow(this.textRenderer, "Daftar Member dengan Regulasi Pribadi:", left + 8, top + 4, 0xFFE58A);
+            ctx.drawTextWithShadow(this.textRenderer, "Daftar Member dengan Regulasi Pribadi:", left + 8, top + 5, 0xFFFFE58A);
+            if (memberRegLines.isEmpty()) {
+                ctx.drawCenteredTextWithShadow(this.textRenderer, "Belum ada regulasi member / sedang memuat...", centerX, y + 10, 0xFF8899AA);
+                return;
+            }
             for (String line : memberRegLines) {
-                ctx.drawTextWithShadow(this.textRenderer, line, left + 8, y, 0xEEEEEE);
+                ctx.drawTextWithShadow(this.textRenderer, line, left + 8, y, 0xFFEEEEEE);
                 y += 18;
                 if (y > bottom - 14) break;
             }
         }
-
-        super.render(ctx, mouseX, mouseY, delta);
     }
 
     @Override
