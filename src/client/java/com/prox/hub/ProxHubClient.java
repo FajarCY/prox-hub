@@ -34,6 +34,16 @@ public class ProxHubClient implements ClientModInitializer {
     @Override
     public void onInitializeClient() {
         ProxConfigManager.load();
+        ProxConfigManager.ProxConfig initCfg = ProxConfigManager.get();
+        if (ProxConfigManager.isPinSessionValid() && !initCfg.memberUsername.isBlank()) {
+            String role = (initCfg.verifiedRole == null || initCfg.verifiedRole.isBlank()) ? "MEMBER" : initCfg.verifiedRole;
+            ProxDataState.get().setAccountAuthState(
+                true,
+                initCfg.memberUsername,
+                role,
+                "Sesi aktif (" + ProxConfigManager.getRemainingSessionText() + ")"
+            );
+        }
 
         openHubKey = KeyBindingHelper.registerKeyBinding(new KeyBinding(
             "key.prox-hub.open",

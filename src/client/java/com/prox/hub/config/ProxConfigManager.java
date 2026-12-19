@@ -38,6 +38,7 @@ public final class ProxConfigManager {
 
     public static void clearPinSession() {
         current.pinVerifiedUntil = 0L;
+        current.verifiedRole = "GUEST";
         current.memberPin = "";
         save();
     }
@@ -63,8 +64,10 @@ public final class ProxConfigManager {
                     if (loaded.roomCode == null || loaded.roomCode.isBlank()) loaded.roomCode = "PROX-MAIN";
                     loaded.memberPin = ""; // Jangan pernah load PIN mentah dari disk
 
+                    if (loaded.verifiedRole == null || loaded.verifiedRole.isBlank()) loaded.verifiedRole = "GUEST";
                     if (loaded.pinVerifiedUntil < System.currentTimeMillis()) {
                         loaded.pinVerifiedUntil = 0L;
+                        loaded.verifiedRole = "GUEST";
                     }
                     if (loaded.hudScale < 0.6f || loaded.hudScale > 2.0f) {
                         loaded.hudScale = 1.0f;
@@ -107,6 +110,7 @@ public final class ProxConfigManager {
 
         // Sesi Lock Screen PIN (berlaku 24 jam sejak verifikasi terakhir)
         public long pinVerifiedUntil = 0L;
+        public String verifiedRole = "GUEST";
 
         // Tampilan & Skala HUD
         public boolean showHud = true;

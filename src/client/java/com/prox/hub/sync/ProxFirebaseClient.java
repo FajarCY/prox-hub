@@ -171,6 +171,7 @@ public final class ProxFirebaseClient {
                 String roleUpper = role.toUpperCase(Locale.ROOT);
 
                 ProxDataState.get().setAccountAuthState(true, displayName, roleUpper, "Terverifikasi (" + roleUpper + ") • UUID Locked");
+                ProxConfigManager.get().verifiedRole = roleUpper;
                 ProxConfigManager.grantPinSession24Hours();
                 logAuditAsync("LOGIN_SUCCESS", displayName + " login dari Mod (UUID: " + myUuid + ")");
                 return CompletableFuture.completedFuture(true);
