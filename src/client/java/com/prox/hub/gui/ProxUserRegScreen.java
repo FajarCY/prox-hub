@@ -104,7 +104,7 @@ public class ProxUserRegScreen extends Screen {
         itemNameField.setText("");
         buyPriceField.setText("");
         sellPriceField.setText("");
-        statusText = "Ditambahkan lokal: " + name + " (klik Simpan ke Cloud)";
+        saveToCloud();
     }
 
     private void loadFromCloud() {
@@ -141,7 +141,7 @@ public class ProxUserRegScreen extends Screen {
         ProxFirebaseClient.pushUserRegulationAsync(ownerIgn, arr).thenAccept(ok -> {
             if (this.client == null) return;
             this.client.execute(() -> {
-                statusText = ok ? "Tersimpan ke server!" : "Gagal menyimpan.";
+                statusText = ok ? "Tersimpan (" + items.size() + " item) • " + ownerIgn : "Gagal menyimpan ke server. Cek koneksi/log.";
             });
         });
     }

@@ -595,8 +595,8 @@ public class ProxEconomyScreen extends Screen {
                 if (eachField != null) eachField.setText("0");
             }));
 
-            addDrawableChild(blackButton("+ Nota", rightX + 8, topY + 84, 54, 16, btn -> addCurrentToLedger()));
-            addDrawableChild(blackButton("Hapus", rightX + 65, topY + 84, 44, 16, btn -> {
+            addDrawableChild(blackButton("+ Nota", rightX + 8, topY + 84, 44, 16, btn -> addCurrentToLedger()));
+            addDrawableChild(blackButton("Hapus", rightX + 54, topY + 84, 36, 16, btn -> {
                 if (ProxDataState.get().removeLastReceiptRow()) {
                     clampReceiptScroll();
                     calcFeedback = "Item terakhir dihapus.";
@@ -605,13 +605,22 @@ public class ProxEconomyScreen extends Screen {
                     calcFeedback = "Nota masih kosong.";
                 }
             }));
-            addDrawableChild(blackButton("Reset", rightX + 112, topY + 84, 42, 16, btn -> {
+            addDrawableChild(blackButton("Reset", rightX + 92, topY + 84, 34, 16, btn -> {
                 ProxDataState.get().clearReceiptRows();
                 receiptScrollOffset = 0;
                 ProxFirebaseClient.economyChanged();
                 calcFeedback = "Nota direset.";
             }));
-            addDrawableChild(blackButton("Discord", rightX + 157, topY + 84, 53, 16, btn -> {
+            addDrawableChild(blackButton("Salin", rightX + 128, topY + 84, 34, 16, btn -> {
+                String text = buildReceiptClipboardText();
+                if (text.isEmpty()) {
+                    calcFeedback = "Nota masih kosong!";
+                    return;
+                }
+                MinecraftClient.getInstance().keyboard.setClipboard(text);
+                calcFeedback = "Nota disalin ke clipboard!";
+            }));
+            addDrawableChild(blackButton("Discord", rightX + 164, topY + 84, 46, 16, btn -> {
                 if (ProxDataState.get().getReceiptRows().isEmpty()) {
                     calcFeedback = "Nota masih kosong!";
                     return;
@@ -631,6 +640,31 @@ public class ProxEconomyScreen extends Screen {
                 if (receiptScrollOffset < max) receiptScrollOffset++;
             }));
         }
+    }
+
+    private String buildReceiptClipboardText() {
+        List<ProxDataState.ReceiptRow> rows = ProxDataState.get().getReceiptRows();
+        if (rows.isEmpty()) return "";
+
+        double sumSell = 0;
+        double sumBuy = 0;
+        StringBuilder sb = new StringBuilder();
+        sb.append("NOTA TRANSAKSI - PROX HUB (").append(ProxConfigManager.get().roomCode).append(")\n");
+
+        int i = 1;
+        for (ProxDataState.ReceiptRow r : rows) {
+            if ("JUAL".equals(r.type())) sumSell += r.subtotal();
+            else sumBuy += r.subtotal();
+            sb.append(String.format(Locale.US, "%d. [%s] %s (%ds+%de / %dpcs @ V$%s) = V$%s\n",
+                i++, r.type(), r.itemName(), r.stack(), r.each(), r.totalPcs(),
+                MONEY_FMT.format(r.unitPrice()), MONEY_FMT.format(r.subtotal())));
+        }
+
+        double net = sumSell - sumBuy;
+        sb.append("Total Jual (+): V$").append(MONEY_FMT.format(sumSell)).append("\n");
+        sb.append("Total Beli (-): V$").append(MONEY_FMT.format(sumBuy)).append("\n");
+        sb.append("Laba Bersih: ").append(net >= 0 ? "+" : "").append("V$").append(MONEY_FMT.format(net));
+        return sb.toString();
     }
 
     private void handleMathKey(String key) {
@@ -786,9 +820,10 @@ public class ProxEconomyScreen extends Screen {
             rebuildWidgets();
         }));
 
-        addDrawableChild(blackButton("Pribadi", left + 116, contentY, 52, 18, btn ->
-            this.client.setScreen(new ProxUserRegScreen(this))
-        ));
+        addDrawableChild(blackButton("Pribadi", left + 116, contentY, 52, 18, btn -> {
+            personalCalcLoaded = false;
+            this.client.setScreen(new ProxUserRegScreen(this));
+        }));
 
         bursaSearchField = new TextFieldWidget(this.textRenderer, left + 172, contentY, 152, 18, Text.literal("Cari item..."));
         bursaSearchField.setMaxLength(32);

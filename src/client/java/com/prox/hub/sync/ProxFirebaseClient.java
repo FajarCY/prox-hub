@@ -264,7 +264,7 @@ public final class ProxFirebaseClient {
     }
 
     public static CompletableFuture<JsonObject> fetchUserRegulationAsync(String ign) {
-        if (!isConnectionAllowed() || ign == null || ign.isBlank()) {
+        if (ign == null || ign.isBlank()) {
             return CompletableFuture.completedFuture(new JsonObject());
         }
         String url = PROXY_BASE_URL + "?action=user_reg&ign=" + URLEncoder.encode(ign.trim(), StandardCharsets.UTF_8);
@@ -302,7 +302,7 @@ public final class ProxFirebaseClient {
     }
 
     public static CompletableFuture<Boolean> pushUserRegulationAsync(String ign, JsonArray itemsArray) {
-        if (!isConnectionAllowed() || ign == null || ign.isBlank()) {
+        if (ign == null || ign.isBlank()) {
             return CompletableFuture.completedFuture(false);
         }
         JsonObject body = new JsonObject();
@@ -312,8 +312,17 @@ public final class ProxFirebaseClient {
         body.add("items", itemsArray);
 
         return postProxy(body)
-            .thenApply(resp -> resp.statusCode() >= 200 && resp.statusCode() < 300)
-            .exceptionally(ex -> false);
+            .thenApply(resp -> {
+                boolean ok = resp.statusCode() >= 200 && resp.statusCode() < 300;
+                if (!ok) {
+                    LOGGER.warn("Gagal simpan regulasi pribadi (HTTP {}): {}", resp.statusCode(), resp.body());
+                }
+                return ok;
+            })
+            .exceptionally(ex -> {
+                LOGGER.warn("Error koneksi simpan regulasi pribadi: {}", ex.getMessage());
+                return false;
+            });
     }
 
     public static CompletableFuture<Boolean> pushBossCustomTimerAsync(String bossKey, int minutes, int seconds, String actor) {
