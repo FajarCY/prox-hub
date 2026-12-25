@@ -52,10 +52,13 @@ public final class SnipSlotCalculator {
     private static final int COL_MUTED = 0xFF9CA3AF;
 
     private static final int PANEL_W = 244;
+    private static final int SIDE_W = 204;
     private static final int HEADER_H = 29;
     private static final int MAX_VISIBLE_ROWS = 7;
     private static final int ROW_H = 22;
     private static final int ROW_GAP = 2;
+    private static final int MAX_SIDE_LINES = 11;
+    private static final int SIDE_LINE_H = 11;
     private static final float MIN_SCALE = 0.70f;
     private static final float MAX_SCALE = 1.40f;
 
@@ -83,7 +86,15 @@ public final class SnipSlotCalculator {
     private static PriceSource priceSource = PriceSource.PROX_SELL;
     private static boolean priceMenuOpen = false;
     private static int scrollOffset = 0;
-    private static int pinnedChestCount = 0;
+
+    // Panel kedua: rincian per chest (Chest #1, Chest #2, ...)
+    private static boolean showChestPanel = false;
+    private static int chestScrollOffset = 0;
+    private static int nextChestNumber = 1;
+    private static int lastSideX = 0;
+    private static int lastSideY = 0;
+    private static int lastSideH = HEADER_H;
+    private static int lastSideLineCount = 0;
 
     // Cache regulasi harga pribadi
     private static List<ProxDataState.MarketItem> personalItems = new ArrayList<>();
@@ -109,9 +120,10 @@ public final class SnipSlotCalculator {
     private static double currY;
 
     private static final Set<Integer> selectedSlotIds = new LinkedHashSet<>();
-    private static final Map<Item, PinnedItem> pinnedItems = new LinkedHashMap<>();
+    private static final List<ChestSnapshot> chestSnapshots = new ArrayList<>();
     private static final List<PanelButton> panelButtons = new ArrayList<>();
     private static final List<PanelButton> dropdownButtons = new ArrayList<>();
+    private static final List<PanelButton> sideButtons = new ArrayList<>();
     private static final DecimalFormat MONEY_FMT;
 
     static {
@@ -137,6 +149,7 @@ public final class SnipSlotCalculator {
             selectedSlotIds.clear();
             panelButtons.clear();
             dropdownButtons.clear();
+            sideButtons.clear();
 
             ScreenKeyboardEvents.allowKeyPress(screen).register((s, key, scancode, modifiers) -> {
                 if (key == GLFW.GLFW_KEY_S && Screen.hasAltDown()) {
@@ -171,10 +184,22 @@ public final class SnipSlotCalculator {
 
             ScreenMouseEvents.allowMouseClick(screen).register((s, mouseX, mouseY, button) -> {
                 if (button == GLFW.GLFW_MOUSE_BUTTON_LEFT && hasAnyData()) {
+                    // 1. Cek klik di panel kedua (Rincian Chest) jika terbuka
+                    if (showChestPanel && !collapsed) {
+                        double smx = (mouseX - lastSideX) / panelScale;
+                        double smy = (mouseY - lastSideY) / panelScale;
+                        for (PanelButton btn : sideButtons) {
+                            if (btn.contains(smx, smy)) {
+                                btn.action.run();
+                                return false;
+                            }
+                        }
+                    }
+
                     double lmx = (mouseX - panelX) / panelScale;
                     double lmy = (mouseY - panelY) / panelScale;
 
-                    // 1. Prioritaskan opsi dropdown jika sedang terbuka
+                    // 2. Prioritaskan opsi dropdown jika sedang terbuka
                     if (priceMenuOpen) {
                         for (PanelButton btn : dropdownButtons) {
                             if (btn.contains(lmx, lmy)) {
@@ -183,7 +208,6 @@ public final class SnipSlotCalculator {
                             }
                         }
                         priceMenuOpen = false;
-                        // Lanjut cek tombol panel (misal klik lagi tombol dropdown untuk menutup)
                         for (PanelButton btn : panelButtons) {
                             if (btn.contains(lmx, lmy)) {
                                 btn.action.run();
@@ -193,7 +217,7 @@ public final class SnipSlotCalculator {
                         return false;
                     }
 
-                    // 2. Cek tombol biasa di dalam panel
+                    // 3. Cek tombol panel utama
                     for (PanelButton btn : panelButtons) {
                         if (btn.contains(lmx, lmy)) {
                             btn.action.run();
@@ -201,7 +225,7 @@ public final class SnipSlotCalculator {
                         }
                     }
 
-                    // 3. Cek drag pada area header panel
+                    // 4. Cek drag pada area header panel utama
                     if (lmx >= 0 && lmx <= PANEL_W && lmy >= 0 && lmy <= HEADER_H) {
                         draggingPanel = true;
                         panelDragOffsetX = mouseX - panelX;
@@ -268,16 +292,31 @@ public final class SnipSlotCalculator {
             });
 
             ScreenMouseEvents.allowMouseScroll(screen).register((s, mouseX, mouseY, horizontalAmount, verticalAmount) -> {
-                if (collapsed || !hasAnyData() || lastItemCount <= MAX_VISIBLE_ROWS) {
+                if (collapsed || !hasAnyData()) {
                     return true;
                 }
-                double lmx = (mouseX - panelX) / panelScale;
-                double lmy = (mouseY - panelY) / panelScale;
-                if (lmx >= 0 && lmx <= PANEL_W && lmy >= 0 && lmy <= lastPanelH) {
-                    int maxOffset = Math.max(0, lastItemCount - MAX_VISIBLE_ROWS);
-                    int step = verticalAmount > 0 ? -1 : 1;
-                    scrollOffset = Math.max(0, Math.min(maxOffset, scrollOffset + step));
-                    return false;
+                int step = verticalAmount > 0 ? -1 : 1;
+
+                // Scroll di panel kedua (Rincian Chest)
+                if (showChestPanel && lastSideLineCount > MAX_SIDE_LINES) {
+                    double smx = (mouseX - lastSideX) / panelScale;
+                    double smy = (mouseY - lastSideY) / panelScale;
+                    if (smx >= 0 && smx <= SIDE_W && smy >= 0 && smy <= lastSideH) {
+                        int maxOff = Math.max(0, lastSideLineCount - MAX_SIDE_LINES);
+                        chestScrollOffset = Math.max(0, Math.min(maxOff, chestScrollOffset + step));
+                        return false;
+                    }
+                }
+
+                // Scroll di panel utama
+                if (lastItemCount > MAX_VISIBLE_ROWS) {
+                    double lmx = (mouseX - panelX) / panelScale;
+                    double lmy = (mouseY - panelY) / panelScale;
+                    if (lmx >= 0 && lmx <= PANEL_W && lmy >= 0 && lmy <= lastPanelH) {
+                        int maxOffset = Math.max(0, lastItemCount - MAX_VISIBLE_ROWS);
+                        scrollOffset = Math.max(0, Math.min(maxOffset, scrollOffset + step));
+                        return false;
+                    }
                 }
                 return true;
             });
@@ -285,6 +324,7 @@ public final class SnipSlotCalculator {
             ScreenEvents.afterRender(screen).register((s, context, mouseX, mouseY, tickDelta) -> {
                 panelButtons.clear();
                 dropdownButtons.clear();
+                sideButtons.clear();
                 if (active || hasAnyData()) {
                     renderOverlay(context, handled, scaledWidth, scaledHeight, mouseX, mouseY);
                 }
@@ -396,15 +436,17 @@ public final class SnipSlotCalculator {
     }
 
     private static boolean hasAnyData() {
-        return !selectedSlotIds.isEmpty() || !pinnedItems.isEmpty();
+        return !selectedSlotIds.isEmpty() || !chestSnapshots.isEmpty();
     }
 
     private static void resetAll() {
         selectedSlotIds.clear();
-        pinnedItems.clear();
-        pinnedChestCount = 0;
+        chestSnapshots.clear();
+        nextChestNumber = 1;
         scrollOffset = 0;
+        chestScrollOffset = 0;
         priceMenuOpen = false;
+        showChestPanel = false;
         dragging = false;
         dragMoved = false;
     }
@@ -424,13 +466,42 @@ public final class SnipSlotCalculator {
         panelY = Math.max(0, Math.min(panelY, maxY));
     }
 
-    private static void copySummaryToClipboard(List<ItemSummary> items) {
+    private static void copySummaryToClipboard(List<ItemSummary> items, HandledScreen<?> screen) {
         StringBuilder sb = new StringBuilder();
         sb.append("[PROX Snip Calc | ").append(priceSource.label);
-        if (pinnedChestCount > 0) {
-            sb.append(" | +").append(pinnedChestCount).append(" chest");
+        if (!chestSnapshots.isEmpty()) {
+            sb.append(" | ").append(chestSnapshots.size()).append(" chest");
         }
         sb.append("]\n");
+
+        if (showChestPanel && (!chestSnapshots.isEmpty() || !selectedSlotIds.isEmpty())) {
+            for (ChestSnapshot cs : chestSnapshots) {
+                sb.append("\nChest #").append(cs.number).append(":\n");
+                double cVal = 0.0;
+                for (PinnedItem p : cs.items.values()) {
+                    double unit = lookupUnitPrice(p.icon);
+                    double sub = unit > 0.0 ? unit * p.count : 0.0;
+                    cVal += sub;
+                    sb.append("  - ").append(p.icon.getName().getString())
+                      .append(": ").append(formatStack(p.count))
+                      .append(unit > 0.0 ? (" = " + formatMoney(sub)) : " [?]")
+                      .append("\n");
+                }
+                sb.append("  Subtotal Chest #").append(cs.number).append(": ").append(formatMoney(cVal)).append("\n");
+            }
+            Map<Item, PinnedItem> activeMap = collectActiveChestItems(screen);
+            if (!activeMap.isEmpty()) {
+                sb.append("\nChest Aktif (belum dikunci):\n");
+                for (PinnedItem p : activeMap.values()) {
+                    double unit = lookupUnitPrice(p.icon);
+                    sb.append("  - ").append(p.icon.getName().getString())
+                      .append(": ").append(formatStack(p.count))
+                      .append(unit > 0.0 ? (" = " + formatMoney(unit * p.count)) : " [?]")
+                      .append("\n");
+                }
+            }
+            sb.append("\nRINGKASAN TOTAL:\n");
+        }
 
         int totalItems = 0;
         double totalValue = 0.0;
@@ -462,11 +533,8 @@ public final class SnipSlotCalculator {
         copiedUntilMs = System.currentTimeMillis() + 1500L;
     }
 
-    private static void pinCurrentChest(HandledScreen<?> screen) {
-        if (selectedSlotIds.isEmpty()) {
-            return;
-        }
-        boolean addedAny = false;
+    private static Map<Item, PinnedItem> collectActiveChestItems(HandledScreen<?> screen) {
+        Map<Item, PinnedItem> map = new LinkedHashMap<>();
         for (Integer id : selectedSlotIds) {
             if (id < 0 || id >= screen.getScreenHandler().slots.size()) {
                 continue;
@@ -477,19 +545,31 @@ public final class SnipSlotCalculator {
             }
             ItemStack stack = slot.getStack();
             Item item = stack.getItem();
-            PinnedItem existing = pinnedItems.get(item);
+            PinnedItem existing = map.get(item);
             if (existing == null) {
                 ItemStack icon = stack.copy();
                 icon.setCount(1);
-                pinnedItems.put(item, new PinnedItem(item, icon, stack.getCount()));
+                map.put(item, new PinnedItem(item, icon, stack.getCount()));
             } else {
                 existing.count += stack.getCount();
             }
-            addedAny = true;
         }
-        if (addedAny) {
-            pinnedChestCount++;
-            selectedSlotIds.clear();
+        return map;
+    }
+
+    private static void pinCurrentChest(HandledScreen<?> screen) {
+        Map<Item, PinnedItem> map = collectActiveChestItems(screen);
+        if (map.isEmpty()) {
+            return;
+        }
+        chestSnapshots.add(new ChestSnapshot(nextChestNumber++, map));
+        selectedSlotIds.clear();
+    }
+
+    private static void removeChestSnapshot(int chestNumber) {
+        chestSnapshots.removeIf(cs -> cs.number == chestNumber);
+        if (chestSnapshots.isEmpty() && selectedSlotIds.isEmpty()) {
+            showChestPanel = false;
         }
     }
 
@@ -543,7 +623,10 @@ public final class SnipSlotCalculator {
     }
 
     private static void removeByItem(HandledScreen<?> screen, Item target) {
-        pinnedItems.remove(target);
+        for (ChestSnapshot cs : chestSnapshots) {
+            cs.items.remove(target);
+        }
+        chestSnapshots.removeIf(cs -> cs.items.isEmpty());
         selectedSlotIds.removeIf(id -> {
             if (id < 0 || id >= screen.getScreenHandler().slots.size()) {
                 return true;
@@ -554,7 +637,10 @@ public final class SnipSlotCalculator {
     }
 
     private static void removeUnknownItems(HandledScreen<?> screen) {
-        pinnedItems.entrySet().removeIf(e -> lookupUnitPrice(e.getValue().icon) <= 0.0);
+        for (ChestSnapshot cs : chestSnapshots) {
+            cs.items.entrySet().removeIf(e -> lookupUnitPrice(e.getValue().icon) <= 0.0);
+        }
+        chestSnapshots.removeIf(cs -> cs.items.isEmpty());
         selectedSlotIds.removeIf(id -> {
             if (id < 0 || id >= screen.getScreenHandler().slots.size()) {
                 return true;
@@ -665,14 +751,24 @@ public final class SnipSlotCalculator {
         lastItemCount = summaries.size();
         if (!summaries.isEmpty()) {
             renderSummaryPanel(ctx, tr, screen, summaries, sw, sh, mouseX, mouseY);
+            if (showChestPanel && !collapsed) {
+                renderChestBreakdownPanel(ctx, tr, screen, sw, sh, mouseX, mouseY);
+            }
         }
     }
 
     private static List<ItemSummary> summarize(HandledScreen<?> screen) {
         Map<Item, ItemSummary> map = new LinkedHashMap<>();
-        for (PinnedItem p : pinnedItems.values()) {
-            double unitPrice = lookupUnitPrice(p.icon);
-            map.put(p.item, new ItemSummary(p.item, p.icon, p.count, unitPrice));
+        for (ChestSnapshot cs : chestSnapshots) {
+            for (PinnedItem p : cs.items.values()) {
+                ItemSummary existing = map.get(p.item);
+                if (existing == null) {
+                    double unitPrice = lookupUnitPrice(p.icon);
+                    map.put(p.item, new ItemSummary(p.item, p.icon, p.count, unitPrice));
+                } else {
+                    existing.count += p.count;
+                }
+            }
         }
         for (Slot slot : screen.getScreenHandler().slots) {
             if (!selectedSlotIds.contains(slot.id) || !slot.hasStack()) {
@@ -704,7 +800,9 @@ public final class SnipSlotCalculator {
                 ? "Pribadi kosong"
                 : ("Pribadi: " + personalItems.size() + " item");
         }
-        return pinnedChestCount > 0 ? ("+" + pinnedChestCount + " chest dikunci") : "LimitCY Studio";
+        return !chestSnapshots.isEmpty()
+            ? (chestSnapshots.size() + " chest dikunci")
+            : "LimitCY Studio";
     }
 
     private static void renderSummaryPanel(
@@ -734,10 +832,11 @@ public final class SnipSlotCalculator {
         boolean hasScroll = items.size() > MAX_VISIBLE_ROWS;
         int scrollBarH = hasScroll ? 15 : 0;
         int unknownBtnH = unknownTypes > 0 ? 18 : 0;
+        int chestBtnH = 18;
 
         int panelH = collapsed
             ? HEADER_H
-            : (51 + (visibleRows * (ROW_H + ROW_GAP)) + scrollBarH + 19 + 20 + unknownBtnH);
+            : (51 + (visibleRows * (ROW_H + ROW_GAP)) + scrollBarH + 19 + 20 + chestBtnH + unknownBtnH);
 
         lastPanelW = PANEL_W;
         lastPanelH = panelH;
@@ -776,7 +875,6 @@ public final class SnipSlotCalculator {
         if (!collapsed) {
             ctx.fill(6, HEADER_H, PANEL_W - 6, HEADER_H + 1, COL_DIVIDER);
 
-            // Baris dropdown mode harga + tombol Refresh Pribadi
             int dropY = HEADER_H + 4;
             boolean showRef = priceSource.isPersonal();
             int refW = showRef ? 34 : 0;
@@ -798,7 +896,6 @@ public final class SnipSlotCalculator {
                 }
             }
 
-            // Daftar item (dengan scroll offset)
             int listTopY = HEADER_H + 22;
             int y = listTopY;
             int cardW = hasScroll ? (PANEL_W - 18) : (PANEL_W - 12);
@@ -836,7 +933,6 @@ public final class SnipSlotCalculator {
                 y += ROW_H + ROW_GAP;
             }
 
-            // Scrollbar tipis di kanan daftar
             if (hasScroll) {
                 int trackX = PANEL_W - 9;
                 int trackH = (visibleRows * (ROW_H + ROW_GAP)) - ROW_GAP;
@@ -846,7 +942,6 @@ public final class SnipSlotCalculator {
                 ctx.fill(trackX, listTopY, trackX + 3, listTopY + trackH, COL_DIVIDER);
                 ctx.fill(trackX, thumbY, trackX + 3, thumbY + thumbH, COL_RED);
 
-                // Baris pagination [<]  1-7 / N  [>]
                 int navY = y + 1;
                 drawMiniNavBtn(ctx, tr, 6, navY, 20, 12, "<", scrollOffset > 0, lmx, lmy,
                     () -> scrollOffset = Math.max(0, scrollOffset - 1));
@@ -857,14 +952,12 @@ public final class SnipSlotCalculator {
                 y += scrollBarH;
             }
 
-            // Total summary bar
             ctx.fill(6, y + 1, PANEL_W - 6, y + 2, COL_DIVIDER);
             String leftTotal = formatMoney(totalItems) + " pcs";
             String rightTotal = "Total: " + formatMoney(totalValue);
             ctx.drawTextWithShadow(tr, leftTotal, 8, y + 6, COL_MUTED);
             ctx.drawTextWithShadow(tr, rightTotal, PANEL_W - tr.getWidth(rightTotal) - 8, y + 6, 0xFFFDE047);
 
-            // 3 tombol bawah: [+ Kunci] | [Salin] | [Reset]
             int btnY = y + 19;
             int gap = 4;
             int w3 = (PANEL_W - 12 - (gap * 2)) / 3;
@@ -887,14 +980,24 @@ public final class SnipSlotCalculator {
                 lmx, lmy, copied ? COL_GREEN : COL_BLUE
             );
             List<ItemSummary> copySnapshot = new ArrayList<>(items);
-            panelButtons.add(new PanelButton(cx, btnY, w3, 16, () -> copySummaryToClipboard(copySnapshot)));
+            panelButtons.add(new PanelButton(cx, btnY, w3, 16, () -> copySummaryToClipboard(copySnapshot, screen)));
 
             int rx = cx + w3 + gap;
             drawFlatButton(ctx, tr, rx, btnY, w3, 16, "Reset", lmx, lmy, COL_RED);
             panelButtons.add(new PanelButton(rx, btnY, w3, 16, SnipSlotCalculator::resetAll));
 
+            // Tombol toggle panel kedua: Rincian Chest (N)
+            int cy = btnY + 19;
+            int chestCountLabel = chestSnapshots.size() + (!selectedSlotIds.isEmpty() ? 1 : 0);
+            String chestBtnLabel = (showChestPanel ? "Tutup " : "Rincian ") + "Chest (" + chestCountLabel + ")";
+            drawFlatButton(
+                ctx, tr, 6, cy, PANEL_W - 12, 15,
+                chestBtnLabel, lmx, lmy, showChestPanel ? COL_GREEN : COL_BLUE
+            );
+            panelButtons.add(new PanelButton(6, cy, PANEL_W - 12, 15, () -> showChestPanel = !showChestPanel));
+
             if (unknownTypes > 0) {
-                int uy = btnY + 19;
+                int uy = cy + 18;
                 drawFlatButton(
                     ctx, tr, 6, uy, PANEL_W - 12, 15,
                     "Hapus barang ? (" + unknownTypes + ")",
@@ -903,7 +1006,6 @@ public final class SnipSlotCalculator {
                 panelButtons.add(new PanelButton(6, uy, PANEL_W - 12, 15, () -> removeUnknownItems(screen)));
             }
 
-            // Render dropdown di atas kartu item supaya tidak tertutup
             if (priceMenuOpen) {
                 int menuX = 6;
                 int menuY = dropY + 15;
@@ -937,6 +1039,145 @@ public final class SnipSlotCalculator {
         ctx.getMatrices().popMatrix();
     }
 
+    private static void renderChestBreakdownPanel(
+            DrawContext ctx,
+            TextRenderer tr,
+            HandledScreen<?> screen,
+            int sw,
+            int sh,
+            int mouseX,
+            int mouseY) {
+        List<SideLine> lines = new ArrayList<>();
+
+        for (ChestSnapshot cs : chestSnapshots) {
+            double sub = 0.0;
+            for (PinnedItem p : cs.items.values()) {
+                double unit = lookupUnitPrice(p.icon);
+                if (unit > 0.0) {
+                    sub += unit * p.count;
+                }
+            }
+            lines.add(SideLine.header("Chest #" + cs.number, formatMoney(sub), COL_GREEN, cs.number));
+            for (PinnedItem p : cs.items.values()) {
+                double unit = lookupUnitPrice(p.icon);
+                String name = tr.trimToWidth(p.icon.getName().getString(), 112);
+                lines.add(SideLine.item(
+                    (unit <= 0.0 ? "? " : "") + name,
+                    formatStack(p.count),
+                    unit <= 0.0 ? COL_AMBER : COL_MUTED
+                ));
+            }
+        }
+
+        Map<Item, PinnedItem> activeMap = collectActiveChestItems(screen);
+        if (!activeMap.isEmpty()) {
+            double sub = 0.0;
+            for (PinnedItem p : activeMap.values()) {
+                double unit = lookupUnitPrice(p.icon);
+                if (unit > 0.0) {
+                    sub += unit * p.count;
+                }
+            }
+            lines.add(SideLine.header("Aktif (belum kunci)", formatMoney(sub), COL_BLUE, -1));
+            for (PinnedItem p : activeMap.values()) {
+                double unit = lookupUnitPrice(p.icon);
+                String name = tr.trimToWidth(p.icon.getName().getString(), 112);
+                lines.add(SideLine.item(
+                    (unit <= 0.0 ? "? " : "") + name,
+                    formatStack(p.count),
+                    unit <= 0.0 ? COL_AMBER : COL_MUTED
+                ));
+            }
+        }
+
+        lastSideLineCount = lines.size();
+        int maxOff = Math.max(0, lines.size() - MAX_SIDE_LINES);
+        chestScrollOffset = Math.max(0, Math.min(chestScrollOffset, maxOff));
+        int visibleLines = Math.min(lines.size(), MAX_SIDE_LINES);
+        boolean hasScroll = lines.size() > MAX_SIDE_LINES;
+        int navH = hasScroll ? 15 : 0;
+
+        int sideH = HEADER_H + 6 + Math.max(1, visibleLines) * SIDE_LINE_H + navH + 5;
+        lastSideH = sideH;
+
+        int scaledSideW = Math.round(SIDE_W * panelScale);
+        int scaledMainW = Math.round(PANEL_W * panelScale);
+        int scaledSideH = Math.round(sideH * panelScale);
+
+        int preferredLeft = panelX - scaledSideW - 6;
+        int preferredRight = panelX + scaledMainW + 6;
+        lastSideX = (preferredLeft >= 4)
+            ? preferredLeft
+            : Math.min(Math.max(4, sw - scaledSideW - 4), preferredRight);
+        lastSideY = Math.max(4, Math.min(panelY, sh - scaledSideH - 4));
+
+        double smx = (mouseX - lastSideX) / panelScale;
+        double smy = (mouseY - lastSideY) / panelScale;
+
+        ctx.getMatrices().pushMatrix();
+        ctx.getMatrices().translate(lastSideX, lastSideY);
+        ctx.getMatrices().scale(panelScale, panelScale);
+
+        ctx.fill(0, 0, SIDE_W, sideH, COL_BG);
+        ctx.drawBorder(0, 0, SIDE_W, sideH, COL_BORDER);
+        ctx.fill(6, 6, 8, 23, COL_RED);
+
+        ctx.drawTextWithShadow(tr, "PROX", 13, 7, COL_TEXT);
+        int bx = 13 + tr.getWidth("PROX") + 4;
+        ctx.fill(bx, 6, bx + 33, 16, COL_RED);
+        ctx.drawTextWithShadow(tr, "CHEST", bx + 3, 7, 0xFFFFFFFF);
+        ctx.drawTextWithShadow(tr, "Rincian per chest", 13, 17, COL_MUTED);
+
+        int closeX = SIDE_W - 20;
+        boolean closeHover = isHovered(smx, smy, closeX, 7, 14, 14);
+        ctx.fill(closeX, 7, closeX + 14, 21, closeHover ? COL_RED_HOVER : COL_BTN);
+        ctx.drawBorder(closeX, 7, 14, 14, closeHover ? COL_RED_HOVER : COL_BTN_BORDER);
+        ctx.drawTextWithShadow(tr, "x", closeX + 4, 10, COL_TEXT);
+        sideButtons.add(new PanelButton(closeX, 7, 14, 14, () -> showChestPanel = false));
+
+        ctx.fill(6, HEADER_H, SIDE_W - 6, HEADER_H + 1, COL_DIVIDER);
+
+        int y = HEADER_H + 4;
+        int endIdx = Math.min(lines.size(), chestScrollOffset + MAX_SIDE_LINES);
+        for (int i = chestScrollOffset; i < endIdx; i++) {
+            SideLine ln = lines.get(i);
+            if (ln.isHeader) {
+                ctx.fill(6, y, SIDE_W - 6, y + SIDE_LINE_H, COL_CARD);
+                ctx.fill(6, y, 8, y + SIDE_LINE_H, ln.accent);
+                ctx.drawTextWithShadow(tr, ln.left, 11, y + 2, COL_TEXT);
+
+                int rightShift = (ln.chestNumber > 0) ? 16 : 6;
+                ctx.drawTextWithShadow(tr, ln.right, SIDE_W - rightShift - tr.getWidth(ln.right), y + 2, 0xFFFDE047);
+
+                if (ln.chestNumber > 0) {
+                    int dx = SIDE_W - 15;
+                    int dy = y + 1;
+                    boolean dh = isHovered(smx, smy, dx, dy, 9, 9);
+                    ctx.fill(dx, dy, dx + 9, dy + 9, dh ? COL_RED_HOVER : COL_BTN);
+                    ctx.drawTextWithShadow(tr, "x", dx + 2, dy + 1, COL_TEXT);
+                    int numToRemove = ln.chestNumber;
+                    sideButtons.add(new PanelButton(dx, dy, 9, 9, () -> removeChestSnapshot(numToRemove)));
+                }
+            } else {
+                ctx.drawTextWithShadow(tr, ln.left, 12, y + 2, ln.accent);
+                ctx.drawTextWithShadow(tr, ln.right, SIDE_W - 8 - tr.getWidth(ln.right), y + 2, COL_MUTED);
+            }
+            y += SIDE_LINE_H;
+        }
+
+        if (hasScroll) {
+            int navY = y + 2;
+            drawSideNavBtn(ctx, tr, 6, navY, 20, 11, "<", chestScrollOffset > 0, smx, smy,
+                () -> chestScrollOffset = Math.max(0, chestScrollOffset - 1));
+            drawSideNavBtn(ctx, tr, SIDE_W - 26, navY, 20, 11, ">", chestScrollOffset < maxOff, smx, smy,
+                () -> chestScrollOffset = Math.min(maxOff, chestScrollOffset + 1));
+            String range = (chestScrollOffset + 1) + "-" + endIdx + " / " + lines.size();
+            ctx.drawTextWithShadow(tr, range, (SIDE_W - tr.getWidth(range)) / 2, navY + 2, COL_MUTED);
+        }
+
+        ctx.getMatrices().popMatrix();
+    }
+
     private static void drawMiniHeaderBtn(
             DrawContext ctx, TextRenderer tr, int x, int y, int w, int h,
             String label, double lmx, double lmy, Runnable action) {
@@ -956,6 +1197,18 @@ public final class SnipSlotCalculator {
         ctx.drawTextWithShadow(tr, label, x + (w - tr.getWidth(label)) / 2, y + 2, enabled ? COL_TEXT : 0xFF4B5563);
         if (enabled) {
             panelButtons.add(new PanelButton(x, y, w, h, action));
+        }
+    }
+
+    private static void drawSideNavBtn(
+            DrawContext ctx, TextRenderer tr, int x, int y, int w, int h,
+            String label, boolean enabled, double smx, double smy, Runnable action) {
+        boolean hovered = enabled && isHovered(smx, smy, x, y, w, h);
+        ctx.fill(x, y, x + w, y + h, hovered ? COL_BTN_HOVER : (enabled ? COL_BTN : COL_CARD));
+        ctx.drawBorder(x, y, w, h, enabled ? COL_BTN_BORDER : COL_DIVIDER);
+        ctx.drawTextWithShadow(tr, label, x + (w - tr.getWidth(label)) / 2, y + 2, enabled ? COL_TEXT : 0xFF4B5563);
+        if (enabled) {
+            sideButtons.add(new PanelButton(x, y, w, h, action));
         }
     }
 
@@ -987,6 +1240,40 @@ public final class SnipSlotCalculator {
 
     private static String formatMoney(double value) {
         return MONEY_FMT.format(value);
+    }
+
+    private static final class ChestSnapshot {
+        final int number;
+        final Map<Item, PinnedItem> items;
+
+        ChestSnapshot(int number, Map<Item, PinnedItem> items) {
+            this.number = number;
+            this.items = items;
+        }
+    }
+
+    private static final class SideLine {
+        final boolean isHeader;
+        final String left;
+        final String right;
+        final int accent;
+        final int chestNumber;
+
+        private SideLine(boolean isHeader, String left, String right, int accent, int chestNumber) {
+            this.isHeader = isHeader;
+            this.left = left;
+            this.right = right;
+            this.accent = accent;
+            this.chestNumber = chestNumber;
+        }
+
+        static SideLine header(String left, String right, int accent, int chestNumber) {
+            return new SideLine(true, left, right, accent, chestNumber);
+        }
+
+        static SideLine item(String left, String right, int accent) {
+            return new SideLine(false, left, right, accent, -1);
+        }
     }
 
     private static final class PinnedItem {
