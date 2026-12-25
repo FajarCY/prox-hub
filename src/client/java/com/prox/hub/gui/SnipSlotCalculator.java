@@ -1,6 +1,12 @@
 package com.prox.hub.gui;
 
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.prox.hub.config.ProxConfigManager;
 import com.prox.hub.mixin.HandledScreenAccessor;
+import com.prox.hub.model.ProxDataState;
+import com.prox.hub.sync.ProxFirebaseClient;
 import net.fabricmc.fabric.api.client.screen.v1.ScreenEvents;
 import net.fabricmc.fabric.api.client.screen.v1.ScreenKeyboardEvents;
 import net.fabricmc.fabric.api.client.screen.v1.ScreenMouseEvents;
@@ -11,22 +17,91 @@ import net.minecraft.client.gui.screen.Screen;
 import net.minecraft.client.gui.screen.ingame.HandledScreen;
 import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
+import net.minecraft.registry.Registries;
 import net.minecraft.screen.slot.Slot;
+import net.minecraft.util.Formatting;
 import org.lwjgl.glfw.GLFW;
 
+import java.text.DecimalFormat;
+import java.text.DecimalFormatSymbols;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
-import java.util.function.ToLongFunction;
 
 public final class SnipSlotCalculator {
+    // Palette PROX HUB
+    private static final int COL_BG = 0xEB181A1D;
+    private static final int COL_CARD = 0xFF202328;
+    private static final int COL_DROPDOWN_BG = 0xF5141619;
+    private static final int COL_BORDER = 0xFF3A3F47;
+    private static final int COL_DIVIDER = 0xFF2E333B;
+    private static final int COL_BTN = 0xFF343A44;
+    private static final int COL_BTN_HOVER = 0xFF47505E;
+    private static final int COL_BTN_BORDER = 0xFF525B68;
+    private static final int COL_RED = 0xFFDC2626;
+    private static final int COL_RED_HOVER = 0xFFEF4444;
+    private static final int COL_GREEN = 0xFF22C55E;
+    private static final int COL_AMBER = 0xFFF59E0B;
+    private static final int COL_BLUE = 0xFF38BDF8;
+    private static final int COL_TEXT = 0xFFF3F4F6;
+    private static final int COL_MUTED = 0xFF9CA3AF;
+
+    private static final int PANEL_W = 244;
+    private static final int HEADER_H = 29;
+    private static final int MAX_VISIBLE_ROWS = 7;
+    private static final int ROW_H = 22;
+    private static final int ROW_GAP = 2;
+    private static final float MIN_SCALE = 0.70f;
+    private static final float MAX_SCALE = 1.40f;
+
+    private enum PriceSource {
+        PROX_SELL("PROX JUAL"),
+        PROX_BUY("PROX BELI"),
+        ETHARIA("ETHARIA"),
+        PERSONAL_SELL("PRIBADI JUAL"),
+        PERSONAL_BUY("PRIBADI BELI");
+
+        final String label;
+
+        PriceSource(String label) {
+            this.label = label;
+        }
+
+        boolean isPersonal() {
+            return this == PERSONAL_SELL || this == PERSONAL_BUY;
+        }
+    }
+
     private static boolean active = false;
     private static boolean dragging = false;
     private static boolean dragMoved = false;
+    private static PriceSource priceSource = PriceSource.PROX_SELL;
+    private static boolean priceMenuOpen = false;
+    private static int scrollOffset = 0;
+    private static int pinnedChestCount = 0;
+
+    // Cache regulasi harga pribadi
+    private static List<ProxDataState.MarketItem> personalItems = new ArrayList<>();
+    private static boolean personalLoaded = false;
+    private static boolean personalLoading = false;
+
+    // Posisi, skala, & status lipat panel (persisten selama sesi game)
+    private static int panelX = -1;
+    private static int panelY = -1;
+    private static float panelScale = 1.0f;
+    private static boolean collapsed = false;
+    private static boolean draggingPanel = false;
+    private static double panelDragOffsetX = 0.0;
+    private static double panelDragOffsetY = 0.0;
+    private static int lastPanelW = PANEL_W;
+    private static int lastPanelH = HEADER_H;
+    private static int lastItemCount = 0;
+    private static long copiedUntilMs = 0L;
 
     private static double startX;
     private static double startY;
@@ -34,43 +109,60 @@ public final class SnipSlotCalculator {
     private static double currY;
 
     private static final Set<Integer> selectedSlotIds = new LinkedHashSet<>();
-    private static ToLongFunction<ItemStack> priceLookup = stack -> 0L;
+    private static final Map<Item, PinnedItem> pinnedItems = new LinkedHashMap<>();
+    private static final List<PanelButton> panelButtons = new ArrayList<>();
+    private static final List<PanelButton> dropdownButtons = new ArrayList<>();
+    private static final DecimalFormat MONEY_FMT;
+
+    static {
+        DecimalFormatSymbols sym = new DecimalFormatSymbols(Locale.US);
+        sym.setGroupingSeparator('.');
+        sym.setDecimalSeparator(',');
+        MONEY_FMT = new DecimalFormat("#,##0.##", sym);
+    }
 
     private SnipSlotCalculator() {}
 
-    /** Opsional: sambungkan ke database harga PROX / Bursa / Personal kamu. */
-    public static void setPriceLookup(ToLongFunction<ItemStack> lookup) {
-        priceLookup = (lookup != null) ? lookup : stack -> 0L;
-    }
-
-    /** Panggil sekali di ProxHubClient.onInitializeClient(). */
     public static void register() {
         ScreenEvents.AFTER_INIT.register((client, screen, scaledWidth, scaledHeight) -> {
             if (!(screen instanceof HandledScreen<?> handled)) {
                 return;
             }
-            resetAll();
+            active = false;
+            dragging = false;
+            dragMoved = false;
+            draggingPanel = false;
+            priceMenuOpen = false;
+            scrollOffset = 0;
+            selectedSlotIds.clear();
+            panelButtons.clear();
+            dropdownButtons.clear();
 
             ScreenKeyboardEvents.allowKeyPress(screen).register((s, key, scancode, modifiers) -> {
-                // Alt + S untuk toggle mode Snip
                 if (key == GLFW.GLFW_KEY_S && Screen.hasAltDown()) {
                     active = !active;
                     dragging = false;
                     dragMoved = false;
+                    priceMenuOpen = false;
+                    return false;
+                }
+                if (key == GLFW.GLFW_KEY_ESCAPE && priceMenuOpen) {
+                    priceMenuOpen = false;
                     return false;
                 }
                 if (!active) {
                     return true;
                 }
                 if (key == GLFW.GLFW_KEY_ESCAPE) {
-                    resetAll();
+                    active = false;
+                    dragging = false;
+                    dragMoved = false;
                     return false;
                 }
                 if (key == GLFW.GLFW_KEY_R) {
-                    selectedSlotIds.clear();
+                    resetAll();
                     return false;
                 }
-                // Blokir tombol hotbar (1-9) & drop (Q) saat mode Snip aktif
                 if ((key >= GLFW.GLFW_KEY_1 && key <= GLFW.GLFW_KEY_9) || key == GLFW.GLFW_KEY_Q) {
                     return false;
                 }
@@ -78,7 +170,46 @@ public final class SnipSlotCalculator {
             });
 
             ScreenMouseEvents.allowMouseClick(screen).register((s, mouseX, mouseY, button) -> {
-                // Alt + Klik Kiri langsung masuk mode Snip
+                if (button == GLFW.GLFW_MOUSE_BUTTON_LEFT && hasAnyData()) {
+                    double lmx = (mouseX - panelX) / panelScale;
+                    double lmy = (mouseY - panelY) / panelScale;
+
+                    // 1. Prioritaskan opsi dropdown jika sedang terbuka
+                    if (priceMenuOpen) {
+                        for (PanelButton btn : dropdownButtons) {
+                            if (btn.contains(lmx, lmy)) {
+                                btn.action.run();
+                                return false;
+                            }
+                        }
+                        priceMenuOpen = false;
+                        // Lanjut cek tombol panel (misal klik lagi tombol dropdown untuk menutup)
+                        for (PanelButton btn : panelButtons) {
+                            if (btn.contains(lmx, lmy)) {
+                                btn.action.run();
+                                return false;
+                            }
+                        }
+                        return false;
+                    }
+
+                    // 2. Cek tombol biasa di dalam panel
+                    for (PanelButton btn : panelButtons) {
+                        if (btn.contains(lmx, lmy)) {
+                            btn.action.run();
+                            return false;
+                        }
+                    }
+
+                    // 3. Cek drag pada area header panel
+                    if (lmx >= 0 && lmx <= PANEL_W && lmy >= 0 && lmy <= HEADER_H) {
+                        draggingPanel = true;
+                        panelDragOffsetX = mouseX - panelX;
+                        panelDragOffsetY = mouseY - panelY;
+                        return false;
+                    }
+                }
+
                 if (!active && button == GLFW.GLFW_MOUSE_BUTTON_LEFT && Screen.hasAltDown()) {
                     active = true;
                 }
@@ -91,11 +222,16 @@ public final class SnipSlotCalculator {
                     startX = currX = mouseX;
                     startY = currY = mouseY;
                 }
-                // Kunci semua klik mouse agar item tidak pindah / quick-move
                 return false;
             });
 
             ScreenMouseEvents.allowMouseDrag(screen).register((s, mouseX, mouseY, button, dx, dy) -> {
+                if (draggingPanel && button == GLFW.GLFW_MOUSE_BUTTON_LEFT) {
+                    panelX = (int) Math.round(mouseX - panelDragOffsetX);
+                    panelY = (int) Math.round(mouseY - panelDragOffsetY);
+                    clampPanelPosition(scaledWidth, scaledHeight);
+                    return false;
+                }
                 if (!active) {
                     return true;
                 }
@@ -110,39 +246,322 @@ public final class SnipSlotCalculator {
             });
 
             ScreenMouseEvents.allowMouseRelease(screen).register((s, mouseX, mouseY, button) -> {
+                if (draggingPanel && button == GLFW.GLFW_MOUSE_BUTTON_LEFT) {
+                    draggingPanel = false;
+                    return false;
+                }
                 if (!active) {
                     return true;
                 }
                 if (dragging && button == GLFW.GLFW_MOUSE_BUTTON_LEFT) {
                     currX = mouseX;
                     currY = mouseY;
-
                     if (dragMoved) {
-                        // Drag biasa = tambah seleksi; Ctrl + Drag = hapus dari seleksi
                         applyBoxSelection(handled, Screen.hasControlDown());
                     } else {
                         toggleSingleSlot(handled, mouseX, mouseY);
                     }
-
                     dragging = false;
                     dragMoved = false;
                 }
                 return false;
             });
 
+            ScreenMouseEvents.allowMouseScroll(screen).register((s, mouseX, mouseY, horizontalAmount, verticalAmount) -> {
+                if (collapsed || !hasAnyData() || lastItemCount <= MAX_VISIBLE_ROWS) {
+                    return true;
+                }
+                double lmx = (mouseX - panelX) / panelScale;
+                double lmy = (mouseY - panelY) / panelScale;
+                if (lmx >= 0 && lmx <= PANEL_W && lmy >= 0 && lmy <= lastPanelH) {
+                    int maxOffset = Math.max(0, lastItemCount - MAX_VISIBLE_ROWS);
+                    int step = verticalAmount > 0 ? -1 : 1;
+                    scrollOffset = Math.max(0, Math.min(maxOffset, scrollOffset + step));
+                    return false;
+                }
+                return true;
+            });
+
             ScreenEvents.afterRender(screen).register((s, context, mouseX, mouseY, tickDelta) -> {
-                if (active || !selectedSlotIds.isEmpty()) {
-                    renderOverlay(context, handled, scaledWidth, scaledHeight);
+                panelButtons.clear();
+                dropdownButtons.clear();
+                if (active || hasAnyData()) {
+                    renderOverlay(context, handled, scaledWidth, scaledHeight, mouseX, mouseY);
                 }
             });
         });
     }
 
+    private static void selectPriceSource(PriceSource target) {
+        priceSource = target;
+        priceMenuOpen = false;
+        if (target.isPersonal() && !personalLoaded && !personalLoading) {
+            loadPersonalPricesAsync();
+        }
+    }
+
+    private static void loadPersonalPricesAsync() {
+        if (personalLoading) {
+            return;
+        }
+        MinecraftClient client = MinecraftClient.getInstance();
+        String ign = ProxConfigManager.get().memberUsername;
+        if ((ign == null || ign.isBlank()) && client != null && client.getSession() != null) {
+            ign = client.getSession().getUsername();
+        }
+        if (ign == null || ign.isBlank()) {
+            personalLoaded = true;
+            personalItems = new ArrayList<>();
+            return;
+        }
+
+        personalLoading = true;
+        ProxFirebaseClient.fetchUserRegulationAsync(ign).thenAccept(json -> {
+            List<ProxDataState.MarketItem> parsed = parsePersonalItems(json);
+            if (client != null) {
+                client.execute(() -> {
+                    personalItems = parsed;
+                    personalLoading = false;
+                    personalLoaded = true;
+                });
+            }
+        });
+    }
+
+    private static List<ProxDataState.MarketItem> parsePersonalItems(JsonObject root) {
+        List<ProxDataState.MarketItem> result = new ArrayList<>();
+        if (root == null || root.size() == 0) {
+            return result;
+        }
+
+        JsonElement source = root.has("items") ? root.get("items")
+            : root.has("personalRegItems") ? root.get("personalRegItems")
+            : root.has("data") ? root.get("data")
+            : null;
+
+        if (source != null && source.isJsonObject() && source.getAsJsonObject().has("items")) {
+            source = source.getAsJsonObject().get("items");
+        }
+        if (source == null) {
+            return result;
+        }
+
+        if (source.isJsonArray()) {
+            JsonArray arr = source.getAsJsonArray();
+            for (JsonElement el : arr) {
+                addPersonalItem(result, el);
+            }
+        } else if (source.isJsonObject()) {
+            for (Map.Entry<String, JsonElement> entry : source.getAsJsonObject().entrySet()) {
+                addPersonalItem(result, entry.getValue());
+            }
+        }
+        return result;
+    }
+
+    private static void addPersonalItem(List<ProxDataState.MarketItem> out, JsonElement el) {
+        if (el == null || !el.isJsonObject()) {
+            return;
+        }
+        JsonObject obj = el.getAsJsonObject();
+        String name = getString(obj, "name", "");
+        if (name.isBlank()) {
+            return;
+        }
+        double buy = getDouble(obj, "buyPrice", getDouble(obj, "buy", 0.0));
+        double sell = getDouble(obj, "sellPrice", getDouble(obj, "sell", 0.0));
+        out.add(new ProxDataState.MarketItem(name, buy, sell, "PRIBADI"));
+    }
+
+    private static String getString(JsonObject obj, String key, String fallback) {
+        if (!obj.has(key) || obj.get(key).isJsonNull()) {
+            return fallback;
+        }
+        try {
+            return obj.get(key).getAsString();
+        } catch (Exception ignored) {
+            return fallback;
+        }
+    }
+
+    private static double getDouble(JsonObject obj, String key, double fallback) {
+        if (!obj.has(key) || obj.get(key).isJsonNull()) {
+            return fallback;
+        }
+        try {
+            return obj.get(key).getAsDouble();
+        } catch (Exception ignored) {
+            return fallback;
+        }
+    }
+
+    private static boolean hasAnyData() {
+        return !selectedSlotIds.isEmpty() || !pinnedItems.isEmpty();
+    }
+
     private static void resetAll() {
-        active = false;
+        selectedSlotIds.clear();
+        pinnedItems.clear();
+        pinnedChestCount = 0;
+        scrollOffset = 0;
+        priceMenuOpen = false;
         dragging = false;
         dragMoved = false;
-        selectedSlotIds.clear();
+    }
+
+    private static void adjustScale(float delta, int sw, int sh) {
+        float next = Math.round((panelScale + delta) * 100f) / 100f;
+        panelScale = Math.max(MIN_SCALE, Math.min(MAX_SCALE, next));
+        clampPanelPosition(sw, sh);
+    }
+
+    private static void clampPanelPosition(int sw, int sh) {
+        int scaledW = Math.round(lastPanelW * panelScale);
+        int scaledH = Math.round(lastPanelH * panelScale);
+        int maxX = Math.max(0, sw - scaledW);
+        int maxY = Math.max(0, sh - scaledH);
+        panelX = Math.max(0, Math.min(panelX, maxX));
+        panelY = Math.max(0, Math.min(panelY, maxY));
+    }
+
+    private static void copySummaryToClipboard(List<ItemSummary> items) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("[PROX Snip Calc | ").append(priceSource.label);
+        if (pinnedChestCount > 0) {
+            sb.append(" | +").append(pinnedChestCount).append(" chest");
+        }
+        sb.append("]\n");
+
+        int totalItems = 0;
+        double totalValue = 0.0;
+        for (ItemSummary s : items) {
+            totalItems += s.count;
+            boolean unknown = s.unitPrice <= 0.0;
+            double subtotal = unknown ? 0.0 : s.unitPrice * s.count;
+            totalValue += subtotal;
+
+            sb.append("- ")
+              .append(s.icon.getName().getString())
+              .append(": ")
+              .append(formatStack(s.count))
+              .append(" (").append(formatMoney(s.count)).append(" pcs)");
+            if (unknown) {
+                sb.append(" [belum terdaftar]");
+            } else {
+                sb.append(" = ").append(formatMoney(subtotal));
+            }
+            sb.append("\n");
+        }
+
+        sb.append("Total: ")
+          .append(formatMoney(totalItems))
+          .append(" pcs | Nilai: ")
+          .append(formatMoney(totalValue));
+
+        MinecraftClient.getInstance().keyboard.setClipboard(sb.toString());
+        copiedUntilMs = System.currentTimeMillis() + 1500L;
+    }
+
+    private static void pinCurrentChest(HandledScreen<?> screen) {
+        if (selectedSlotIds.isEmpty()) {
+            return;
+        }
+        boolean addedAny = false;
+        for (Integer id : selectedSlotIds) {
+            if (id < 0 || id >= screen.getScreenHandler().slots.size()) {
+                continue;
+            }
+            Slot slot = screen.getScreenHandler().slots.get(id);
+            if (!slot.hasStack()) {
+                continue;
+            }
+            ItemStack stack = slot.getStack();
+            Item item = stack.getItem();
+            PinnedItem existing = pinnedItems.get(item);
+            if (existing == null) {
+                ItemStack icon = stack.copy();
+                icon.setCount(1);
+                pinnedItems.put(item, new PinnedItem(item, icon, stack.getCount()));
+            } else {
+                existing.count += stack.getCount();
+            }
+            addedAny = true;
+        }
+        if (addedAny) {
+            pinnedChestCount++;
+            selectedSlotIds.clear();
+        }
+    }
+
+    private static double lookupUnitPrice(ItemStack stack) {
+        if (stack == null || stack.isEmpty()) {
+            return 0.0;
+        }
+        ProxDataState state = ProxDataState.get();
+        List<ProxDataState.MarketItem> list = switch (priceSource) {
+            case ETHARIA -> state.getEthariaExchangeItems();
+            case PERSONAL_SELL, PERSONAL_BUY -> personalItems;
+            default -> state.getProxRegulationItems();
+        };
+
+        String cleanDisplay = normalize(Formatting.strip(stack.getName().getString()));
+        String cleanId = normalize(Registries.ITEM.getId(stack.getItem()).getPath().replace('_', ' '));
+
+        for (ProxDataState.MarketItem mi : list) {
+            String key = normalize(mi.name());
+            if (key.equals(cleanDisplay) || key.equals(cleanId)) {
+                return extractPrice(mi);
+            }
+        }
+
+        ProxDataState.MarketItem best = null;
+        int bestLen = 0;
+        for (ProxDataState.MarketItem mi : list) {
+            String key = normalize(mi.name());
+            if (key.length() < 3) {
+                continue;
+            }
+            if ((cleanDisplay.contains(key) || cleanId.contains(key)) && key.length() > bestLen) {
+                best = mi;
+                bestLen = key.length();
+            }
+        }
+        return (best != null) ? extractPrice(best) : 0.0;
+    }
+
+    private static double extractPrice(ProxDataState.MarketItem item) {
+        return (priceSource == PriceSource.PROX_BUY || priceSource == PriceSource.PERSONAL_BUY)
+            ? item.buyPrice
+            : item.sellPrice;
+    }
+
+    private static String normalize(String raw) {
+        if (raw == null) {
+            return "";
+        }
+        return raw.trim().toLowerCase(Locale.ROOT).replaceAll("\\s+", " ");
+    }
+
+    private static void removeByItem(HandledScreen<?> screen, Item target) {
+        pinnedItems.remove(target);
+        selectedSlotIds.removeIf(id -> {
+            if (id < 0 || id >= screen.getScreenHandler().slots.size()) {
+                return true;
+            }
+            Slot slot = screen.getScreenHandler().slots.get(id);
+            return !slot.hasStack() || slot.getStack().getItem() == target;
+        });
+    }
+
+    private static void removeUnknownItems(HandledScreen<?> screen) {
+        pinnedItems.entrySet().removeIf(e -> lookupUnitPrice(e.getValue().icon) <= 0.0);
+        selectedSlotIds.removeIf(id -> {
+            if (id < 0 || id >= screen.getScreenHandler().slots.size()) {
+                return true;
+            }
+            Slot slot = screen.getScreenHandler().slots.get(id);
+            return !slot.hasStack() || lookupUnitPrice(slot.getStack()) <= 0.0;
+        });
     }
 
     private static void applyBoxSelection(HandledScreen<?> screen, boolean removeMode) {
@@ -184,33 +603,33 @@ public final class SnipSlotCalculator {
         }
     }
 
-    private static void renderOverlay(DrawContext ctx, HandledScreen<?> screen, int sw, int sh) {
+    private static void renderOverlay(
+            DrawContext ctx, HandledScreen<?> screen, int sw, int sh, int mouseX, int mouseY) {
         MinecraftClient client = MinecraftClient.getInstance();
         TextRenderer tr = client.textRenderer;
         int guiX = ((HandledScreenAccessor) screen).prox$getX();
         int guiY = ((HandledScreenAccessor) screen).prox$getY();
 
         if (active) {
-            ctx.fill(0, 0, sw, sh, 0x33000000);
+            ctx.fill(0, 0, sw, sh, 0x38000000);
         }
 
-        // Highlight slot yang sudah terseleksi (hijau)
         for (Slot slot : screen.getScreenHandler().slots) {
             if (!selectedSlotIds.contains(slot.id) || !slot.hasStack()) {
                 continue;
             }
             int sx = guiX + slot.x;
             int sy = guiY + slot.y;
-            ctx.fill(sx, sy, sx + 16, sy + 16, 0x5522C55E);
-            ctx.drawBorder(sx, sy, 16, 16, 0xFF4ADE80);
+            boolean unknown = lookupUnitPrice(slot.getStack()) <= 0.0;
+            ctx.fill(sx, sy, sx + 16, sy + 16, unknown ? 0x44F59E0B : 0x4422C55E);
+            ctx.drawBorder(sx, sy, 16, 16, unknown ? COL_AMBER : COL_GREEN);
         }
 
-        // Preview kotak drag (biru = tambah, merah = hapus via Ctrl+Drag)
         if (dragging && dragMoved) {
             boolean removeMode = Screen.hasControlDown();
-            int fillSlot = removeMode ? 0x55EF4444 : 0x5538BDF8;
-            int borderCol = removeMode ? 0xFFEF4444 : 0xFF38BDF8;
-            int fillBox = removeMode ? 0x22EF4444 : 0x2238BDF8;
+            int fillSlot = removeMode ? 0x44EF4444 : 0x38DC2626;
+            int borderCol = removeMode ? COL_RED_HOVER : COL_TEXT;
+            int fillBox = removeMode ? 0x1CEF4444 : 0x18FFFFFF;
 
             int minX = (int) Math.min(startX, currX);
             int minY = (int) Math.min(startY, currY);
@@ -225,32 +644,36 @@ public final class SnipSlotCalculator {
                 int sy = guiY + slot.y;
                 if (sx + 16 > minX && sx < maxX && sy + 16 > minY && sy < maxY) {
                     ctx.fill(sx, sy, sx + 16, sy + 16, fillSlot);
-                    ctx.drawBorder(sx, sy, 16, 16, borderCol);
+                    ctx.drawBorder(sx, sy, 16, 16, removeMode ? COL_RED_HOVER : COL_RED);
                 }
             }
             ctx.fill(minX, minY, maxX, maxY, fillBox);
             ctx.drawBorder(minX, minY, maxX - minX, maxY - minY, borderCol);
         }
 
-        // Header status di atas layar saat mode aktif
         if (active) {
-            String hint = "SNIP MODE | Drag tambah | Ctrl+Drag hapus | Klik toggle | R reset | Esc tutup";
-            int hw = tr.getWidth(hint) + 12;
+            String hint = "SNIP MODE  |  Drag tambah  |  Ctrl+Drag hapus  |  R reset  |  Esc selesai";
+            int hw = tr.getWidth(hint) + 18;
             int hx = (sw - hw) / 2;
-            ctx.fill(hx, 6, hx + hw, 22, 0xCC0F172A);
-            ctx.drawBorder(hx, 6, hw, 16, 0xFF38BDF8);
-            ctx.drawTextWithShadow(tr, hint, hx + 6, 10, 0xFFE0F2FE);
+            ctx.fill(hx, 6, hx + hw, 22, COL_BG);
+            ctx.drawBorder(hx, 6, hw, 16, COL_BORDER);
+            ctx.fill(hx, 6, hx + 2, 22, COL_RED);
+            ctx.drawTextWithShadow(tr, hint, hx + 9, 10, COL_TEXT);
         }
 
-        // Panel rekap kalkulator
         List<ItemSummary> summaries = summarize(screen);
+        lastItemCount = summaries.size();
         if (!summaries.isEmpty()) {
-            renderSummaryPanel(ctx, tr, summaries, sw, sh);
+            renderSummaryPanel(ctx, tr, screen, summaries, sw, sh, mouseX, mouseY);
         }
     }
 
     private static List<ItemSummary> summarize(HandledScreen<?> screen) {
         Map<Item, ItemSummary> map = new LinkedHashMap<>();
+        for (PinnedItem p : pinnedItems.values()) {
+            double unitPrice = lookupUnitPrice(p.icon);
+            map.put(p.item, new ItemSummary(p.item, p.icon, p.count, unitPrice));
+        }
         for (Slot slot : screen.getScreenHandler().slots) {
             if (!selectedSlotIds.contains(slot.id) || !slot.hasStack()) {
                 continue;
@@ -261,7 +684,8 @@ public final class SnipSlotCalculator {
             if (existing == null) {
                 ItemStack icon = stack.copy();
                 icon.setCount(1);
-                map.put(item, new ItemSummary(icon, stack.getCount()));
+                double unitPrice = lookupUnitPrice(icon);
+                map.put(item, new ItemSummary(item, icon, stack.getCount(), unitPrice));
             } else {
                 existing.count += stack.getCount();
             }
@@ -271,50 +695,282 @@ public final class SnipSlotCalculator {
         return list;
     }
 
+    private static String getHeaderSubtitle() {
+        if (priceSource.isPersonal()) {
+            if (personalLoading) {
+                return "Memuat pribadi...";
+            }
+            return personalItems.isEmpty()
+                ? "Pribadi kosong"
+                : ("Pribadi: " + personalItems.size() + " item");
+        }
+        return pinnedChestCount > 0 ? ("+" + pinnedChestCount + " chest dikunci") : "LimitCY Studio";
+    }
+
     private static void renderSummaryPanel(
-            DrawContext ctx, TextRenderer tr, List<ItemSummary> items, int sw, int sh) {
-        int maxRows = Math.min(items.size(), 10);
-        int panelW = 196;
-        int panelH = 38 + (maxRows * 20) + (items.size() > maxRows ? 12 : 0) + 18;
-        int px = Math.max(8, sw - panelW - 10);
-        int py = Math.max(28, (sh - panelH) / 2);
-
-        ctx.fill(px, py, px + panelW, py + panelH, 0xDC0F172A);
-        ctx.drawBorder(px, py, panelW, panelH, 0xFF4ADE80);
-
-        ctx.drawTextWithShadow(tr, "PROX Snip Calculator", px + 8, py + 7, 0xFF4ADE80);
-        ctx.fill(px + 6, py + 19, px + panelW - 6, py + 20, 0xFF334155);
-
-        int y = py + 24;
+            DrawContext ctx,
+            TextRenderer tr,
+            HandledScreen<?> screen,
+            List<ItemSummary> items,
+            int sw,
+            int sh,
+            int mouseX,
+            int mouseY) {
+        int unknownTypes = 0;
         int totalItems = 0;
-        long totalValue = 0L;
-
-        for (int i = 0; i < items.size(); i++) {
-            ItemSummary s = items.get(i);
+        double totalValue = 0.0;
+        for (ItemSummary s : items) {
             totalItems += s.count;
-            totalValue += priceLookup.applyAsLong(s.icon) * s.count;
-
-            if (i < maxRows) {
-                ctx.drawItem(s.icon, px + 6, y);
-                String name = tr.trimToWidth(s.icon.getName().getString(), 92);
-                String qty = formatStack(s.count);
-                ctx.drawTextWithShadow(tr, name, px + 26, y + 4, 0xFFF8FAFC);
-                ctx.drawTextWithShadow(tr, qty, px + panelW - tr.getWidth(qty) - 8, y + 4, 0xFF38BDF8);
-                y += 20;
+            if (s.unitPrice <= 0.0) {
+                unknownTypes++;
+            } else {
+                totalValue += s.unitPrice * s.count;
             }
         }
 
-        if (items.size() > maxRows) {
-            ctx.drawTextWithShadow(tr, "+ " + (items.size() - maxRows) + " item lain...", px + 8, y, 0xFF94A3B8);
-            y += 12;
+        int maxOffset = Math.max(0, items.size() - MAX_VISIBLE_ROWS);
+        scrollOffset = Math.max(0, Math.min(scrollOffset, maxOffset));
+        int visibleRows = Math.min(items.size(), MAX_VISIBLE_ROWS);
+        boolean hasScroll = items.size() > MAX_VISIBLE_ROWS;
+        int scrollBarH = hasScroll ? 15 : 0;
+        int unknownBtnH = unknownTypes > 0 ? 18 : 0;
+
+        int panelH = collapsed
+            ? HEADER_H
+            : (51 + (visibleRows * (ROW_H + ROW_GAP)) + scrollBarH + 19 + 20 + unknownBtnH);
+
+        lastPanelW = PANEL_W;
+        lastPanelH = panelH;
+
+        if (panelX < 0 || panelY < 0) {
+            panelX = Math.max(8, sw - Math.round(PANEL_W * panelScale) - 10);
+            panelY = Math.max(28, (sh - Math.round(panelH * panelScale)) / 2);
+        }
+        clampPanelPosition(sw, sh);
+
+        double lmx = (mouseX - panelX) / panelScale;
+        double lmy = (mouseY - panelY) / panelScale;
+
+        ctx.getMatrices().pushMatrix();
+        ctx.getMatrices().translate(panelX, panelY);
+        ctx.getMatrices().scale(panelScale, panelScale);
+
+        ctx.fill(0, 0, PANEL_W, panelH, COL_BG);
+        ctx.drawBorder(0, 0, PANEL_W, panelH, COL_BORDER);
+        ctx.fill(6, 6, 8, 23, COL_RED);
+
+        ctx.drawTextWithShadow(tr, "PROX", 13, 7, COL_TEXT);
+        int badgeX = 13 + tr.getWidth("PROX") + 4;
+        ctx.fill(badgeX, 6, badgeX + 27, 16, COL_RED);
+        ctx.drawTextWithShadow(tr, "SNIP", badgeX + 3, 7, 0xFFFFFFFF);
+        ctx.drawTextWithShadow(tr, getHeaderSubtitle(), 13, 17, COL_MUTED);
+
+        int cbx = PANEL_W - 20;
+        drawMiniHeaderBtn(ctx, tr, cbx, 7, 14, 14, collapsed ? "+" : "_", lmx, lmy, () -> {
+            collapsed = !collapsed;
+            priceMenuOpen = false;
+        });
+        drawMiniHeaderBtn(ctx, tr, cbx - 16, 7, 14, 14, "+", lmx, lmy, () -> adjustScale(0.10f, sw, sh));
+        drawMiniHeaderBtn(ctx, tr, cbx - 32, 7, 14, 14, "-", lmx, lmy, () -> adjustScale(-0.10f, sw, sh));
+
+        if (!collapsed) {
+            ctx.fill(6, HEADER_H, PANEL_W - 6, HEADER_H + 1, COL_DIVIDER);
+
+            // Baris dropdown mode harga + tombol Refresh Pribadi
+            int dropY = HEADER_H + 4;
+            boolean showRef = priceSource.isPersonal();
+            int refW = showRef ? 34 : 0;
+            int refGap = showRef ? 4 : 0;
+            int dropW = PANEL_W - 12 - refW - refGap;
+
+            String arrow = priceMenuOpen ? " ^" : " v";
+            String modeLabel = "HARGA: " + priceSource.label + arrow;
+            int modeAccent = showRef ? COL_BLUE : COL_RED;
+            drawFlatButton(ctx, tr, 6, dropY, dropW, 14, modeLabel, lmx, lmy, modeAccent);
+            panelButtons.add(new PanelButton(6, dropY, dropW, 14, () -> priceMenuOpen = !priceMenuOpen));
+
+            if (showRef) {
+                int rx = 6 + dropW + refGap;
+                String refLabel = personalLoading ? "..." : "Ref";
+                drawFlatButton(ctx, tr, rx, dropY, refW, 14, refLabel, lmx, lmy, COL_BLUE);
+                if (!personalLoading) {
+                    panelButtons.add(new PanelButton(rx, dropY, refW, 14, SnipSlotCalculator::loadPersonalPricesAsync));
+                }
+            }
+
+            // Daftar item (dengan scroll offset)
+            int listTopY = HEADER_H + 22;
+            int y = listTopY;
+            int cardW = hasScroll ? (PANEL_W - 18) : (PANEL_W - 12);
+            int endIdx = Math.min(items.size(), scrollOffset + MAX_VISIBLE_ROWS);
+
+            for (int i = scrollOffset; i < endIdx; i++) {
+                ItemSummary s = items.get(i);
+                boolean unknown = s.unitPrice <= 0.0;
+                double subtotal = unknown ? 0.0 : s.unitPrice * s.count;
+
+                int cardX = 6;
+                ctx.fill(cardX, y, cardX + cardW, y + ROW_H, COL_CARD);
+                ctx.fill(cardX, y, cardX + 2, y + ROW_H, unknown ? COL_AMBER : COL_GREEN);
+
+                ctx.drawItem(s.icon, cardX + 5, y + 3);
+
+                String rawName = (unknown ? "? " : "") + s.icon.getName().getString();
+                String name = tr.trimToWidth(rawName, cardW - 110);
+                String qty = formatStack(s.count);
+                String subText = unknown ? "BELUM TERDAFTAR" : formatMoney(subtotal);
+
+                ctx.drawTextWithShadow(tr, name, cardX + 25, y + 3, unknown ? COL_AMBER : COL_TEXT);
+                ctx.drawTextWithShadow(tr, subText, cardX + 25, y + 12, unknown ? COL_AMBER : 0xFFFDE047);
+                ctx.drawTextWithShadow(tr, qty, cardX + cardW - 20 - tr.getWidth(qty), y + 7, COL_MUTED);
+
+                int bx = cardX + cardW - 15;
+                int by = y + 5;
+                boolean hovered = !priceMenuOpen && isHovered(lmx, lmy, bx, by, 12, 12);
+                ctx.fill(bx, by, bx + 12, by + 12, hovered ? COL_RED_HOVER : COL_BTN);
+                ctx.drawBorder(bx, by, 12, 12, hovered ? COL_RED_HOVER : COL_BTN_BORDER);
+                ctx.drawTextWithShadow(tr, "x", bx + 3, by + 2, COL_TEXT);
+                Item itemToRemove = s.item;
+                panelButtons.add(new PanelButton(bx, by, 12, 12, () -> removeByItem(screen, itemToRemove)));
+
+                y += ROW_H + ROW_GAP;
+            }
+
+            // Scrollbar tipis di kanan daftar
+            if (hasScroll) {
+                int trackX = PANEL_W - 9;
+                int trackH = (visibleRows * (ROW_H + ROW_GAP)) - ROW_GAP;
+                int thumbH = Math.max(12, (int) Math.round(trackH * ((double) MAX_VISIBLE_ROWS / items.size())));
+                int thumbRange = Math.max(1, trackH - thumbH);
+                int thumbY = listTopY + (int) Math.round(thumbRange * ((double) scrollOffset / maxOffset));
+                ctx.fill(trackX, listTopY, trackX + 3, listTopY + trackH, COL_DIVIDER);
+                ctx.fill(trackX, thumbY, trackX + 3, thumbY + thumbH, COL_RED);
+
+                // Baris pagination [<]  1-7 / N  [>]
+                int navY = y + 1;
+                drawMiniNavBtn(ctx, tr, 6, navY, 20, 12, "<", scrollOffset > 0, lmx, lmy,
+                    () -> scrollOffset = Math.max(0, scrollOffset - 1));
+                drawMiniNavBtn(ctx, tr, PANEL_W - 26, navY, 20, 12, ">", scrollOffset < maxOffset, lmx, lmy,
+                    () -> scrollOffset = Math.min(maxOffset, scrollOffset + 1));
+                String rangeTxt = (scrollOffset + 1) + "-" + endIdx + " / " + items.size();
+                ctx.drawTextWithShadow(tr, rangeTxt, (PANEL_W - tr.getWidth(rangeTxt)) / 2, navY + 2, COL_MUTED);
+                y += scrollBarH;
+            }
+
+            // Total summary bar
+            ctx.fill(6, y + 1, PANEL_W - 6, y + 2, COL_DIVIDER);
+            String leftTotal = formatMoney(totalItems) + " pcs";
+            String rightTotal = "Total: " + formatMoney(totalValue);
+            ctx.drawTextWithShadow(tr, leftTotal, 8, y + 6, COL_MUTED);
+            ctx.drawTextWithShadow(tr, rightTotal, PANEL_W - tr.getWidth(rightTotal) - 8, y + 6, 0xFFFDE047);
+
+            // 3 tombol bawah: [+ Kunci] | [Salin] | [Reset]
+            int btnY = y + 19;
+            int gap = 4;
+            int w3 = (PANEL_W - 12 - (gap * 2)) / 3;
+            boolean canPin = !selectedSlotIds.isEmpty();
+            boolean copied = System.currentTimeMillis() < copiedUntilMs;
+
+            drawFlatButton(
+                ctx, tr, 6, btnY, w3, 16,
+                canPin ? "+ Kunci" : "Terkunci",
+                lmx, lmy, canPin ? COL_GREEN : COL_BTN_BORDER
+            );
+            if (canPin) {
+                panelButtons.add(new PanelButton(6, btnY, w3, 16, () -> pinCurrentChest(screen)));
+            }
+
+            int cx = 6 + w3 + gap;
+            drawFlatButton(
+                ctx, tr, cx, btnY, w3, 16,
+                copied ? "Tersalin!" : "Salin",
+                lmx, lmy, copied ? COL_GREEN : COL_BLUE
+            );
+            List<ItemSummary> copySnapshot = new ArrayList<>(items);
+            panelButtons.add(new PanelButton(cx, btnY, w3, 16, () -> copySummaryToClipboard(copySnapshot)));
+
+            int rx = cx + w3 + gap;
+            drawFlatButton(ctx, tr, rx, btnY, w3, 16, "Reset", lmx, lmy, COL_RED);
+            panelButtons.add(new PanelButton(rx, btnY, w3, 16, SnipSlotCalculator::resetAll));
+
+            if (unknownTypes > 0) {
+                int uy = btnY + 19;
+                drawFlatButton(
+                    ctx, tr, 6, uy, PANEL_W - 12, 15,
+                    "Hapus barang ? (" + unknownTypes + ")",
+                    lmx, lmy, COL_AMBER
+                );
+                panelButtons.add(new PanelButton(6, uy, PANEL_W - 12, 15, () -> removeUnknownItems(screen)));
+            }
+
+            // Render dropdown di atas kartu item supaya tidak tertutup
+            if (priceMenuOpen) {
+                int menuX = 6;
+                int menuY = dropY + 15;
+                int optH = 15;
+                PriceSource[] sources = PriceSource.values();
+                int menuH = sources.length * optH;
+
+                ctx.fill(menuX, menuY, menuX + dropW, menuY + menuH, COL_DROPDOWN_BG);
+                ctx.drawBorder(menuX, menuY, dropW, menuH, COL_BORDER);
+
+                for (int i = 0; i < sources.length; i++) {
+                    PriceSource ps = sources[i];
+                    int oy = menuY + (i * optH);
+                    boolean selected = ps == priceSource;
+                    boolean hovered = isHovered(lmx, lmy, menuX, oy, dropW, optH);
+
+                    if (hovered) {
+                        ctx.fill(menuX + 1, oy, menuX + dropW - 1, oy + optH, COL_BTN_HOVER);
+                    } else if (selected) {
+                        ctx.fill(menuX + 1, oy, menuX + dropW - 1, oy + optH, COL_CARD);
+                    }
+                    if (selected) {
+                        ctx.fill(menuX + 1, oy + 1, menuX + 3, oy + optH - 1, ps.isPersonal() ? COL_BLUE : COL_RED);
+                    }
+                    ctx.drawTextWithShadow(tr, ps.label, menuX + 7, oy + 4, selected ? COL_TEXT : COL_MUTED);
+                    dropdownButtons.add(new PanelButton(menuX, oy, dropW, optH, () -> selectPriceSource(ps)));
+                }
+            }
         }
 
-        ctx.fill(px + 6, y + 1, px + panelW - 6, y + 2, 0xFF334155);
-        String totalLine = "Total: " + formatNumber(totalItems) + " pcs";
-        if (totalValue > 0) {
-            totalLine += " | " + formatNumber(totalValue);
+        ctx.getMatrices().popMatrix();
+    }
+
+    private static void drawMiniHeaderBtn(
+            DrawContext ctx, TextRenderer tr, int x, int y, int w, int h,
+            String label, double lmx, double lmy, Runnable action) {
+        boolean hovered = isHovered(lmx, lmy, x, y, w, h);
+        ctx.fill(x, y, x + w, y + h, hovered ? COL_BTN_HOVER : COL_BTN);
+        ctx.drawBorder(x, y, w, h, COL_BTN_BORDER);
+        ctx.drawTextWithShadow(tr, label, x + (w - tr.getWidth(label)) / 2, y + 3, COL_TEXT);
+        panelButtons.add(new PanelButton(x, y, w, h, action));
+    }
+
+    private static void drawMiniNavBtn(
+            DrawContext ctx, TextRenderer tr, int x, int y, int w, int h,
+            String label, boolean enabled, double lmx, double lmy, Runnable action) {
+        boolean hovered = enabled && isHovered(lmx, lmy, x, y, w, h);
+        ctx.fill(x, y, x + w, y + h, hovered ? COL_BTN_HOVER : (enabled ? COL_BTN : COL_CARD));
+        ctx.drawBorder(x, y, w, h, enabled ? COL_BTN_BORDER : COL_DIVIDER);
+        ctx.drawTextWithShadow(tr, label, x + (w - tr.getWidth(label)) / 2, y + 2, enabled ? COL_TEXT : 0xFF4B5563);
+        if (enabled) {
+            panelButtons.add(new PanelButton(x, y, w, h, action));
         }
-        ctx.drawTextWithShadow(tr, totalLine, px + 8, y + 6, 0xFFFDE047);
+    }
+
+    private static void drawFlatButton(
+            DrawContext ctx, TextRenderer tr, int x, int y, int w, int h,
+            String label, double lmx, double lmy, int accentColor) {
+        boolean hovered = isHovered(lmx, lmy, x, y, w, h);
+        ctx.fill(x, y, x + w, y + h, hovered ? COL_BTN_HOVER : COL_BTN);
+        ctx.drawBorder(x, y, w, h, COL_BTN_BORDER);
+        ctx.fill(x, y + h - 1, x + w, y + h, accentColor);
+        ctx.drawTextWithShadow(tr, label, x + (w - tr.getWidth(label)) / 2, y + 4, COL_TEXT);
+    }
+
+    private static boolean isHovered(double mx, double my, int x, int y, int w, int h) {
+        return mx >= x && mx <= x + w && my >= y && my <= y + h;
     }
 
     private static String formatStack(int count) {
@@ -329,17 +985,53 @@ public final class SnipSlotCalculator {
         return rem + "pcs";
     }
 
-    private static String formatNumber(long value) {
-        return String.format("%,d", value).replace(',', '.');
+    private static String formatMoney(double value) {
+        return MONEY_FMT.format(value);
     }
 
-    private static final class ItemSummary {
+    private static final class PinnedItem {
+        final Item item;
         final ItemStack icon;
         int count;
 
-        ItemSummary(ItemStack icon, int count) {
+        PinnedItem(Item item, ItemStack icon, int count) {
+            this.item = item;
             this.icon = icon;
             this.count = count;
+        }
+    }
+
+    private static final class ItemSummary {
+        final Item item;
+        final ItemStack icon;
+        int count;
+        final double unitPrice;
+
+        ItemSummary(Item item, ItemStack icon, int count, double unitPrice) {
+            this.item = item;
+            this.icon = icon;
+            this.count = count;
+            this.unitPrice = unitPrice;
+        }
+    }
+
+    private static final class PanelButton {
+        final int x;
+        final int y;
+        final int w;
+        final int h;
+        final Runnable action;
+
+        PanelButton(int x, int y, int w, int h, Runnable action) {
+            this.x = x;
+            this.y = y;
+            this.w = w;
+            this.h = h;
+            this.action = action;
+        }
+
+        boolean contains(double mx, double my) {
+            return mx >= x && mx <= x + w && my >= y && my <= y + h;
         }
     }
 }
