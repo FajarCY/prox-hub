@@ -87,12 +87,15 @@ public final class SnipSlotCalculator {
     private static boolean priceMenuOpen = false;
     private static int scrollOffset = 0;
 
-    // Panel kedua: rincian per chest (Chest #1, Chest #2, ...)
+    // Panel kedua: rincian per chest (independen, default di kiri inventory)
     private static boolean showChestPanel = false;
     private static int chestScrollOffset = 0;
     private static int nextChestNumber = 1;
-    private static int lastSideX = 0;
-    private static int lastSideY = 0;
+    private static int sidePanelX = -1;
+    private static int sidePanelY = -1;
+    private static boolean draggingSidePanel = false;
+    private static double sideDragOffsetX = 0.0;
+    private static double sideDragOffsetY = 0.0;
     private static int lastSideH = HEADER_H;
     private static int lastSideLineCount = 0;
 
@@ -101,7 +104,7 @@ public final class SnipSlotCalculator {
     private static boolean personalLoaded = false;
     private static boolean personalLoading = false;
 
-    // Posisi, skala, & status lipat panel (persisten selama sesi game)
+    // Posisi, skala, & status lipat panel utama (default di kanan inventory)
     private static int panelX = -1;
     private static int panelY = -1;
     private static float panelScale = 1.0f;
@@ -144,6 +147,7 @@ public final class SnipSlotCalculator {
             dragging = false;
             dragMoved = false;
             draggingPanel = false;
+            draggingSidePanel = false;
             priceMenuOpen = false;
             scrollOffset = 0;
             selectedSlotIds.clear();
@@ -184,15 +188,21 @@ public final class SnipSlotCalculator {
 
             ScreenMouseEvents.allowMouseClick(screen).register((s, mouseX, mouseY, button) -> {
                 if (button == GLFW.GLFW_MOUSE_BUTTON_LEFT && hasAnyData()) {
-                    // 1. Cek klik di panel kedua (Rincian Chest) jika terbuka
-                    if (showChestPanel && !collapsed) {
-                        double smx = (mouseX - lastSideX) / panelScale;
-                        double smy = (mouseY - lastSideY) / panelScale;
+                    // 1. Cek tombol & drag header panel kedua (Rincian Chest)
+                    if (showChestPanel && !collapsed && sidePanelX >= 0 && sidePanelY >= 0) {
+                        double smx = (mouseX - sidePanelX) / panelScale;
+                        double smy = (mouseY - sidePanelY) / panelScale;
                         for (PanelButton btn : sideButtons) {
                             if (btn.contains(smx, smy)) {
                                 btn.action.run();
                                 return false;
                             }
+                        }
+                        if (smx >= 0 && smx <= SIDE_W && smy >= 0 && smy <= HEADER_H) {
+                            draggingSidePanel = true;
+                            sideDragOffsetX = mouseX - sidePanelX;
+                            sideDragOffsetY = mouseY - sidePanelY;
+                            return false;
                         }
                     }
 
@@ -250,6 +260,12 @@ public final class SnipSlotCalculator {
             });
 
             ScreenMouseEvents.allowMouseDrag(screen).register((s, mouseX, mouseY, button, dx, dy) -> {
+                if (draggingSidePanel && button == GLFW.GLFW_MOUSE_BUTTON_LEFT) {
+                    sidePanelX = (int) Math.round(mouseX - sideDragOffsetX);
+                    sidePanelY = (int) Math.round(mouseY - sideDragOffsetY);
+                    clampSidePanelPosition(scaledWidth, scaledHeight);
+                    return false;
+                }
                 if (draggingPanel && button == GLFW.GLFW_MOUSE_BUTTON_LEFT) {
                     panelX = (int) Math.round(mouseX - panelDragOffsetX);
                     panelY = (int) Math.round(mouseY - panelDragOffsetY);
@@ -270,6 +286,10 @@ public final class SnipSlotCalculator {
             });
 
             ScreenMouseEvents.allowMouseRelease(screen).register((s, mouseX, mouseY, button) -> {
+                if (draggingSidePanel && button == GLFW.GLFW_MOUSE_BUTTON_LEFT) {
+                    draggingSidePanel = false;
+                    return false;
+                }
                 if (draggingPanel && button == GLFW.GLFW_MOUSE_BUTTON_LEFT) {
                     draggingPanel = false;
                     return false;
@@ -297,10 +317,9 @@ public final class SnipSlotCalculator {
                 }
                 int step = verticalAmount > 0 ? -1 : 1;
 
-                // Scroll di panel kedua (Rincian Chest)
-                if (showChestPanel && lastSideLineCount > MAX_SIDE_LINES) {
-                    double smx = (mouseX - lastSideX) / panelScale;
-                    double smy = (mouseY - lastSideY) / panelScale;
+                if (showChestPanel && lastSideLineCount > MAX_SIDE_LINES && sidePanelX >= 0 && sidePanelY >= 0) {
+                    double smx = (mouseX - sidePanelX) / panelScale;
+                    double smy = (mouseY - sidePanelY) / panelScale;
                     if (smx >= 0 && smx <= SIDE_W && smy >= 0 && smy <= lastSideH) {
                         int maxOff = Math.max(0, lastSideLineCount - MAX_SIDE_LINES);
                         chestScrollOffset = Math.max(0, Math.min(maxOff, chestScrollOffset + step));
@@ -308,7 +327,6 @@ public final class SnipSlotCalculator {
                     }
                 }
 
-                // Scroll di panel utama
                 if (lastItemCount > MAX_VISIBLE_ROWS) {
                     double lmx = (mouseX - panelX) / panelScale;
                     double lmy = (mouseY - panelY) / panelScale;
@@ -455,6 +473,9 @@ public final class SnipSlotCalculator {
         float next = Math.round((panelScale + delta) * 100f) / 100f;
         panelScale = Math.max(MIN_SCALE, Math.min(MAX_SCALE, next));
         clampPanelPosition(sw, sh);
+        if (sidePanelX >= 0 && sidePanelY >= 0) {
+            clampSidePanelPosition(sw, sh);
+        }
     }
 
     private static void clampPanelPosition(int sw, int sh) {
@@ -464,6 +485,15 @@ public final class SnipSlotCalculator {
         int maxY = Math.max(0, sh - scaledH);
         panelX = Math.max(0, Math.min(panelX, maxX));
         panelY = Math.max(0, Math.min(panelY, maxY));
+    }
+
+    private static void clampSidePanelPosition(int sw, int sh) {
+        int scaledW = Math.round(SIDE_W * panelScale);
+        int scaledH = Math.round(lastSideH * panelScale);
+        int maxX = Math.max(0, sw - scaledW);
+        int maxY = Math.max(0, sh - scaledH);
+        sidePanelX = Math.max(0, Math.min(sidePanelX, maxX));
+        sidePanelY = Math.max(0, Math.min(sidePanelY, maxY));
     }
 
     private static void copySummaryToClipboard(List<ItemSummary> items, HandledScreen<?> screen) {
@@ -986,7 +1016,6 @@ public final class SnipSlotCalculator {
             drawFlatButton(ctx, tr, rx, btnY, w3, 16, "Reset", lmx, lmy, COL_RED);
             panelButtons.add(new PanelButton(rx, btnY, w3, 16, SnipSlotCalculator::resetAll));
 
-            // Tombol toggle panel kedua: Rincian Chest (N)
             int cy = btnY + 19;
             int chestCountLabel = chestSnapshots.size() + (!selectedSlotIds.isEmpty() ? 1 : 0);
             String chestBtnLabel = (showChestPanel ? "Tutup " : "Rincian ") + "Chest (" + chestCountLabel + ")";
@@ -1100,22 +1129,18 @@ public final class SnipSlotCalculator {
         int sideH = HEADER_H + 6 + Math.max(1, visibleLines) * SIDE_LINE_H + navH + 5;
         lastSideH = sideH;
 
-        int scaledSideW = Math.round(SIDE_W * panelScale);
-        int scaledMainW = Math.round(PANEL_W * panelScale);
-        int scaledSideH = Math.round(sideH * panelScale);
+        // Default: di kiri inventory chest (independen, tidak menempel ke panel kanan)
+        if (sidePanelX < 0 || sidePanelY < 0) {
+            sidePanelX = 10;
+            sidePanelY = Math.max(28, (sh - Math.round(sideH * panelScale)) / 2);
+        }
+        clampSidePanelPosition(sw, sh);
 
-        int preferredLeft = panelX - scaledSideW - 6;
-        int preferredRight = panelX + scaledMainW + 6;
-        lastSideX = (preferredLeft >= 4)
-            ? preferredLeft
-            : Math.min(Math.max(4, sw - scaledSideW - 4), preferredRight);
-        lastSideY = Math.max(4, Math.min(panelY, sh - scaledSideH - 4));
-
-        double smx = (mouseX - lastSideX) / panelScale;
-        double smy = (mouseY - lastSideY) / panelScale;
+        double smx = (mouseX - sidePanelX) / panelScale;
+        double smy = (mouseY - sidePanelY) / panelScale;
 
         ctx.getMatrices().pushMatrix();
-        ctx.getMatrices().translate(lastSideX, lastSideY);
+        ctx.getMatrices().translate(sidePanelX, sidePanelY);
         ctx.getMatrices().scale(panelScale, panelScale);
 
         ctx.fill(0, 0, SIDE_W, sideH, COL_BG);
@@ -1126,7 +1151,7 @@ public final class SnipSlotCalculator {
         int bx = 13 + tr.getWidth("PROX") + 4;
         ctx.fill(bx, 6, bx + 33, 16, COL_RED);
         ctx.drawTextWithShadow(tr, "CHEST", bx + 3, 7, 0xFFFFFFFF);
-        ctx.drawTextWithShadow(tr, "Rincian per chest", 13, 17, COL_MUTED);
+        ctx.drawTextWithShadow(tr, "Drag untuk geser", 13, 17, COL_MUTED);
 
         int closeX = SIDE_W - 20;
         boolean closeHover = isHovered(smx, smy, closeX, 7, 14, 14);
