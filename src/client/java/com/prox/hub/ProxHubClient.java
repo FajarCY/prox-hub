@@ -1,5 +1,6 @@
 package com.prox.hub;
 
+import com.prox.hub.gui.SnipSlotCalculator;
 import com.mojang.brigadier.arguments.StringArgumentType;
 import com.prox.hub.config.ProxConfigManager;
 import com.prox.hub.gui.ProxEconomyScreen;
@@ -33,6 +34,7 @@ public class ProxHubClient implements ClientModInitializer {
 
     @Override
     public void onInitializeClient() {
+        SnipSlotCalculator.register();
         ProxConfigManager.load();
         ProxConfigManager.ProxConfig initCfg = ProxConfigManager.get();
         if (ProxConfigManager.isPinSessionValid() && !initCfg.memberUsername.isBlank()) {
