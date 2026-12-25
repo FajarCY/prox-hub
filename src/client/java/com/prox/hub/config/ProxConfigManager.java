@@ -62,6 +62,7 @@ public final class ProxConfigManager {
                     if (loaded.discordWebhookUrl == null) loaded.discordWebhookUrl = "";
                     if (loaded.memberUsername == null) loaded.memberUsername = "";
                     if (loaded.roomCode == null || loaded.roomCode.isBlank()) loaded.roomCode = "PROX-MAIN";
+                    loaded.autoConnectFirebase = true; // Paksa koneksi cloud selalu aktif
                     loaded.memberPin = ""; // Jangan pernah load PIN mentah dari disk
 
                     if (loaded.verifiedRole == null || loaded.verifiedRole.isBlank()) loaded.verifiedRole = "GUEST";
@@ -89,6 +90,7 @@ public final class ProxConfigManager {
     public static void save() {
         try {
             Files.createDirectories(CONFIG_PATH.getParent());
+            current.autoConnectFirebase = true;
             String tempPin = current.memberPin;
             current.memberPin = ""; // Pastikan PIN tidak ditulis ke file prox-hub.json
             Files.writeString(CONFIG_PATH, GSON.toJson(current), StandardCharsets.UTF_8);
@@ -99,10 +101,10 @@ public final class ProxConfigManager {
     }
 
     public static class ProxConfig {
-        // Aman by default: semua kredensial kosong & tidak auto-connect
+        // Koneksi cloud selalu aktif otomatis
         public String firebaseUrl = "";
         public String roomCode = "PROX-MAIN";
-        public boolean autoConnectFirebase = false;
+        public boolean autoConnectFirebase = true;
 
         // Kredensial Akun Member (dikunci ke UUID Minecraft saat login)
         public String memberUsername = "";

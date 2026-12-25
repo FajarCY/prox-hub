@@ -40,7 +40,7 @@ public final class ProxFirebaseClient {
     public record RoomSummary(String roomCode, long updatedAt, String lastActor) {}
 
     private static boolean isConnectionAllowed() {
-        return ProxConfigManager.get().autoConnectFirebase;
+        return true;
     }
 
     public static String sha256(String input) {
