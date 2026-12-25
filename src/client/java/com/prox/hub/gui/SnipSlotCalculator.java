@@ -138,7 +138,6 @@ public final class SnipSlotCalculator {
 
     private SnipSlotCalculator() {}
 
-    // Helper Minecraft 1.21.11: InputUtil.isKeyPressed menerima Window langsung
     private static boolean isAltDown() {
         MinecraftClient client = MinecraftClient.getInstance();
         if (client == null || client.getWindow() == null) {
@@ -155,6 +154,13 @@ public final class SnipSlotCalculator {
         }
         return InputUtil.isKeyPressed(client.getWindow(), GLFW.GLFW_KEY_LEFT_CONTROL)
             || InputUtil.isKeyPressed(client.getWindow(), GLFW.GLFW_KEY_RIGHT_CONTROL);
+    }
+
+    private static void drawBorder(DrawContext ctx, int x, int y, int w, int h, int color) {
+        ctx.fill(x, y, x + w, y + 1, color);
+        ctx.fill(x, y + h - 1, x + w, y + h, color);
+        ctx.fill(x, y, x + 1, y + h, color);
+        ctx.fill(x + w - 1, y, x + w, y + h, color);
     }
 
     public static void register() {
@@ -174,7 +180,9 @@ public final class SnipSlotCalculator {
             dropdownButtons.clear();
             sideButtons.clear();
 
-            ScreenKeyboardEvents.allowKeyPress(screen).register((s, key, scancode, modifiers) -> {
+            // Minecraft 1.21.11: allowKeyPress memakai (Screen, KeyInput)
+            ScreenKeyboardEvents.allowKeyPress(screen).register((s, keyInput) -> {
+                int key = keyInput.key();
                 if (key == GLFW.GLFW_KEY_S && isAltDown()) {
                     active = !active;
                     dragging = false;
@@ -205,7 +213,12 @@ public final class SnipSlotCalculator {
                 return true;
             });
 
-            ScreenMouseEvents.allowMouseClick(screen).register((s, mouseX, mouseY, button) -> {
+            // Minecraft 1.21.11: allowMouseClick memakai (Screen, Click)
+            ScreenMouseEvents.allowMouseClick(screen).register((s, click) -> {
+                double mouseX = click.x();
+                double mouseY = click.y();
+                int button = click.button();
+
                 if (button == GLFW.GLFW_MOUSE_BUTTON_LEFT && hasAnyData()) {
                     if (showChestPanel && !collapsed && sidePanelX >= 0 && sidePanelY >= 0) {
                         double smx = (mouseX - sidePanelX) / panelScale;
@@ -274,7 +287,12 @@ public final class SnipSlotCalculator {
                 return false;
             });
 
-            ScreenMouseEvents.allowMouseDrag(screen).register((s, mouseX, mouseY, button, dx, dy) -> {
+            // Minecraft 1.21.11: allowMouseDrag memakai (Screen, Click, double, double)
+            ScreenMouseEvents.allowMouseDrag(screen).register((s, click, dx, dy) -> {
+                double mouseX = click.x();
+                double mouseY = click.y();
+                int button = click.button();
+
                 if (draggingSidePanel && button == GLFW.GLFW_MOUSE_BUTTON_LEFT) {
                     sidePanelX = (int) Math.round(mouseX - sideDragOffsetX);
                     sidePanelY = (int) Math.round(mouseY - sideDragOffsetY);
@@ -300,7 +318,12 @@ public final class SnipSlotCalculator {
                 return false;
             });
 
-            ScreenMouseEvents.allowMouseRelease(screen).register((s, mouseX, mouseY, button) -> {
+            // Minecraft 1.21.11: allowMouseRelease memakai (Screen, Click)
+            ScreenMouseEvents.allowMouseRelease(screen).register((s, click) -> {
+                double mouseX = click.x();
+                double mouseY = click.y();
+                int button = click.button();
+
                 if (draggingSidePanel && button == GLFW.GLFW_MOUSE_BUTTON_LEFT) {
                     draggingSidePanel = false;
                     return false;
@@ -753,7 +776,7 @@ public final class SnipSlotCalculator {
             int sy = guiY + slot.y;
             boolean unknown = lookupUnitPrice(slot.getStack()) <= 0.0;
             ctx.fill(sx, sy, sx + 16, sy + 16, unknown ? 0x44F59E0B : 0x4422C55E);
-            ctx.drawBorder(sx, sy, 16, 16, unknown ? COL_AMBER : COL_GREEN);
+            drawBorder(ctx, sx, sy, 16, 16, unknown ? COL_AMBER : COL_GREEN);
         }
 
         if (dragging && dragMoved) {
@@ -775,11 +798,11 @@ public final class SnipSlotCalculator {
                 int sy = guiY + slot.y;
                 if (sx + 16 > minX && sx < maxX && sy + 16 > minY && sy < maxY) {
                     ctx.fill(sx, sy, sx + 16, sy + 16, fillSlot);
-                    ctx.drawBorder(sx, sy, 16, 16, removeMode ? COL_RED_HOVER : COL_RED);
+                    drawBorder(ctx, sx, sy, 16, 16, removeMode ? COL_RED_HOVER : COL_RED);
                 }
             }
             ctx.fill(minX, minY, maxX, maxY, fillBox);
-            ctx.drawBorder(minX, minY, maxX - minX, maxY - minY, borderCol);
+            drawBorder(ctx, minX, minY, maxX - minX, maxY - minY, borderCol);
         }
 
         if (active) {
@@ -787,7 +810,7 @@ public final class SnipSlotCalculator {
             int hw = tr.getWidth(hint) + 18;
             int hx = (sw - hw) / 2;
             ctx.fill(hx, 6, hx + hw, 22, COL_BG);
-            ctx.drawBorder(hx, 6, hw, 16, COL_BORDER);
+            drawBorder(ctx, hx, 6, hw, 16, COL_BORDER);
             ctx.fill(hx, 6, hx + 2, 22, COL_RED);
             ctx.drawTextWithShadow(tr, hint, hx + 9, 10, COL_TEXT);
         }
@@ -900,7 +923,7 @@ public final class SnipSlotCalculator {
         ctx.getMatrices().scale(panelScale, panelScale);
 
         ctx.fill(0, 0, PANEL_W, panelH, COL_BG);
-        ctx.drawBorder(0, 0, PANEL_W, panelH, COL_BORDER);
+        drawBorder(ctx, 0, 0, PANEL_W, panelH, COL_BORDER);
         ctx.fill(6, 6, 8, 23, COL_RED);
 
         ctx.drawTextWithShadow(tr, "PROX", 13, 7, COL_TEXT);
@@ -970,7 +993,7 @@ public final class SnipSlotCalculator {
                 int by = y + 5;
                 boolean hovered = !priceMenuOpen && isHovered(lmx, lmy, bx, by, 12, 12);
                 ctx.fill(bx, by, bx + 12, by + 12, hovered ? COL_RED_HOVER : COL_BTN);
-                ctx.drawBorder(bx, by, 12, 12, hovered ? COL_RED_HOVER : COL_BTN_BORDER);
+                drawBorder(ctx, bx, by, 12, 12, hovered ? COL_RED_HOVER : COL_BTN_BORDER);
                 ctx.drawTextWithShadow(tr, "x", bx + 3, by + 2, COL_TEXT);
                 Item itemToRemove = s.item;
                 panelButtons.add(new PanelButton(bx, by, 12, 12, () -> removeByItem(screen, itemToRemove)));
@@ -1058,7 +1081,7 @@ public final class SnipSlotCalculator {
                 int menuH = sources.length * optH;
 
                 ctx.fill(menuX, menuY, menuX + dropW, menuY + menuH, COL_DROPDOWN_BG);
-                ctx.drawBorder(menuX, menuY, dropW, menuH, COL_BORDER);
+                drawBorder(ctx, menuX, menuY, dropW, menuH, COL_BORDER);
 
                 for (int i = 0; i < sources.length; i++) {
                     PriceSource ps = sources[i];
@@ -1158,7 +1181,7 @@ public final class SnipSlotCalculator {
         ctx.getMatrices().scale(panelScale, panelScale);
 
         ctx.fill(0, 0, SIDE_W, sideH, COL_BG);
-        ctx.drawBorder(0, 0, SIDE_W, sideH, COL_BORDER);
+        drawBorder(ctx, 0, 0, SIDE_W, sideH, COL_BORDER);
         ctx.fill(6, 6, 8, 23, COL_RED);
 
         ctx.drawTextWithShadow(tr, "PROX", 13, 7, COL_TEXT);
@@ -1170,7 +1193,7 @@ public final class SnipSlotCalculator {
         int closeX = SIDE_W - 20;
         boolean closeHover = isHovered(smx, smy, closeX, 7, 14, 14);
         ctx.fill(closeX, 7, closeX + 14, 21, closeHover ? COL_RED_HOVER : COL_BTN);
-        ctx.drawBorder(closeX, 7, 14, 14, closeHover ? COL_RED_HOVER : COL_BTN_BORDER);
+        drawBorder(ctx, closeX, 7, 14, 14, closeHover ? COL_RED_HOVER : COL_BTN_BORDER);
         ctx.drawTextWithShadow(tr, "x", closeX + 4, 10, COL_TEXT);
         sideButtons.add(new PanelButton(closeX, 7, 14, 14, () -> showChestPanel = false));
 
@@ -1222,7 +1245,7 @@ public final class SnipSlotCalculator {
             String label, double lmx, double lmy, Runnable action) {
         boolean hovered = isHovered(lmx, lmy, x, y, w, h);
         ctx.fill(x, y, x + w, y + h, hovered ? COL_BTN_HOVER : COL_BTN);
-        ctx.drawBorder(x, y, w, h, COL_BTN_BORDER);
+        drawBorder(ctx, x, y, w, h, COL_BTN_BORDER);
         ctx.drawTextWithShadow(tr, label, x + (w - tr.getWidth(label)) / 2, y + 3, COL_TEXT);
         panelButtons.add(new PanelButton(x, y, w, h, action));
     }
@@ -1232,7 +1255,7 @@ public final class SnipSlotCalculator {
             String label, boolean enabled, double lmx, double lmy, Runnable action) {
         boolean hovered = enabled && isHovered(lmx, lmy, x, y, w, h);
         ctx.fill(x, y, x + w, y + h, hovered ? COL_BTN_HOVER : (enabled ? COL_BTN : COL_CARD));
-        ctx.drawBorder(x, y, w, h, enabled ? COL_BTN_BORDER : COL_DIVIDER);
+        drawBorder(ctx, x, y, w, h, enabled ? COL_BTN_BORDER : COL_DIVIDER);
         ctx.drawTextWithShadow(tr, label, x + (w - tr.getWidth(label)) / 2, y + 2, enabled ? COL_TEXT : 0xFF4B5563);
         if (enabled) {
             panelButtons.add(new PanelButton(x, y, w, h, action));
@@ -1244,7 +1267,7 @@ public final class SnipSlotCalculator {
             String label, boolean enabled, double smx, double smy, Runnable action) {
         boolean hovered = enabled && isHovered(smx, smy, x, y, w, h);
         ctx.fill(x, y, x + w, y + h, hovered ? COL_BTN_HOVER : (enabled ? COL_BTN : COL_CARD));
-        ctx.drawBorder(x, y, w, h, enabled ? COL_BTN_BORDER : COL_DIVIDER);
+        drawBorder(ctx, x, y, w, h, enabled ? COL_BTN_BORDER : COL_DIVIDER);
         ctx.drawTextWithShadow(tr, label, x + (w - tr.getWidth(label)) / 2, y + 2, enabled ? COL_TEXT : 0xFF4B5563);
         if (enabled) {
             sideButtons.add(new PanelButton(x, y, w, h, action));
@@ -1256,7 +1279,7 @@ public final class SnipSlotCalculator {
             String label, double lmx, double lmy, int accentColor) {
         boolean hovered = isHovered(lmx, lmy, x, y, w, h);
         ctx.fill(x, y, x + w, y + h, hovered ? COL_BTN_HOVER : COL_BTN);
-        ctx.drawBorder(x, y, w, h, COL_BTN_BORDER);
+        drawBorder(ctx, x, y, w, h, COL_BTN_BORDER);
         ctx.fill(x, y + h - 1, x + w, y + h, accentColor);
         ctx.drawTextWithShadow(tr, label, x + (w - tr.getWidth(label)) / 2, y + 4, COL_TEXT);
     }
